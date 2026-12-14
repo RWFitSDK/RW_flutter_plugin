@@ -17,6 +17,10 @@
 @property (nonatomic, assign) BOOL forwardHealthSyncEvents;
 @property (nonatomic, assign) BOOL bindingCleared;
 @property (nonatomic, assign) NSUInteger bindingGeneration;
+@property (nonatomic, assign) BOOL singleMeasurementActive;
+@property (nonatomic, strong) NSObject *compositeSession;
+@property (nonatomic, copy) FlutterResult compositeStart;
+@property (nonatomic, copy) FlutterResult compositeStop;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DHPeripheralModel *> *discoveredDevices;
 // 录音：列表元数据缓存（transfer 进度事件里补齐 duration/timestamp/fileSize）
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *recordFileMetadata;
@@ -81,7 +85,7 @@
     } else if ([m isEqualToString:@"getSDKVersion"]) {
         [self ok:result extra:@{@"version": [DHBleCommand getSDKVersion] ?: @""}];
     } else if ([m isEqualToString:@"getPluginVersion"]) {
-        NSString *v = [NSString stringWithFormat:@"0.0.10_%@", [DHBleCommand getSDKVersion] ?: @""];
+        NSString *v = [NSString stringWithFormat:@"0.1.0_%@", [DHBleCommand getSDKVersion] ?: @""];
         [self ok:result extra:@{@"pluginVersion": v}];
     } else if ([m isEqualToString:@"isBleConnected"]) {
         [self ok:result extra:@{@"connected": [NSNumber numberWithBool:[DHBleCentralManager isConnected]]}];
@@ -115,6 +119,38 @@
     } else if ([m isEqualToString:@"iOSSetBindedStatus"]) {
         [DHBleCentralManager setBindedStatus:[args[@"isBinded"] boolValue]];
         [self ok:result extra:nil];
+    } else if ([m isEqualToString:@"setCountControl"]) {
+        [DHBleCommand setCountControl:[args[@"armed"] boolValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getCountControl"]) {
+        [DHBleCommand getCountControl:[self settingReply:result action:m key:@"armed"]];
+    } else if ([m isEqualToString:@"setPpgSampleRate"]) {
+        [DHBleCommand setPpgSampleRate:[args[@"sampleRate"] integerValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getPpgSampleRate"]) {
+        [DHBleCommand getPpgSampleRate:[self settingReply:result action:m key:@"sampleRate"]];
+    } else if ([m isEqualToString:@"setCustomerModel"]) {
+        [DHBleCommand setCustomerModel:[self stringValue:args[@"model"]] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getCustomerModel"]) {
+        [DHBleCommand getCustomerModel:[self settingReply:result action:m key:@"model"]];
+    } else if ([m isEqualToString:@"setDeviceSize"]) {
+        [DHBleCommand setDeviceSize:[args[@"size"] integerValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getDeviceSize"]) {
+        [DHBleCommand getDeviceSize:[self settingReply:result action:m key:@"size"]];
+    } else if ([m isEqualToString:@"setDeviceBodyColor"]) {
+        [DHBleCommand setDeviceBodyColor:[args[@"color"] integerValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getDeviceBodyColor"]) {
+        [DHBleCommand getDeviceBodyColor:[self settingReply:result action:m key:@"color"]];
+    } else if ([m isEqualToString:@"setVibrationSwitch"]) {
+        [DHBleCommand setVibrationSwitch:[args[@"enabled"] boolValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getVibrationSwitch"]) {
+        [DHBleCommand getVibrationSwitch:[self settingReply:result action:m key:@"enabled"]];
+    } else if ([m isEqualToString:@"setVibrationDuration"]) {
+        [DHBleCommand setVibrationDuration:[args[@"durationMs"] integerValue] block:[self commandReply:result action:m]];
+    } else if ([m isEqualToString:@"getVibrationDuration"]) {
+        [DHBleCommand getVibrationDuration:[self settingReply:result action:m key:@"durationMs"]];
+    } else if ([m isEqualToString:@"showCustomText"]) {
+        [DHBleCommand showCustomText:[self stringValue:args[@"text"]]
+                    durationSeconds:[args[@"durationSeconds"] integerValue]
+                              block:[self commandReply:result action:m]];
     } else if ([m isEqualToString:@"showCustomNumber"]) {
         [DHBleCommand showCustomNumber:[args[@"number"] integerValue] block:^(int code, id data) {
             [self simple:code result:result action:@"showCustomNumber"];
@@ -144,6 +180,10 @@
                 DHFirmwareVersionModel *model = data;
                 [self ok:result extra:@{
                     @"deviceClazz": model.deviceModel ?: @"",
+                    @"customerModel": model.customerModel ?: @"",
+                    @"deviceForm": @(model.deviceForm),
+                    @"deviceBodyColor": @(model.deviceBodyColor),
+                    @"deviceSize": @(model.deviceSize),
                     @"deviceNo": model.firmwareVersion ?: @"",
                     @"uiVersion": model.uiVersion ?: @""
                 }];
@@ -167,13 +207,23 @@
     } else if ([m isEqualToString:@"getFunctionList"]) {
         NSDictionary *menu = self.deviceFuncModel ? [self supportMenuDictionary:self.deviceFuncModel] : @{};
         [self ok:result extra:@{@"supportMenu": menu}];
+    } else if ([m isEqualToString:@"controlCompositeMeasurement"]) {
+        [self controlCompositeMeasurement:[args[@"type"] integerValue] result:result];
     } else if ([m isEqualToString:@"controlHealthData"]) {
+        if (self.compositeSession) {
+            [self fail:result code:-1 msg:@"composite measurement in progress"];
+            return;
+        }
         NSNumber *dataType = [self dataTypeFromControlKey:[self stringValue:args[@"key"]]];
         if (dataType == nil) {
             [self fail:result code:-1 msg:@"unsupported control key"];
         } else {
             NSInteger state = [args[@"state"] integerValue];
+            if (state == 1) self.singleMeasurementActive = YES;
             [DHBleCommand controlOpen:state dataType:[dataType integerValue] block:^(int code, id data) {
+                if ((state == 1 && code != 0) || (state == 0 && code == 0)) {
+                    self.singleMeasurementActive = NO;
+                }
                 [self simple:code result:result action:@"controlHealthData"];
             }];
         }
@@ -469,6 +519,16 @@
         }];
     }
     // ---- 振动 ----
+    else if ([m isEqualToString:@"controlVibration"]) {
+        [DHBleCommand controlVibration:[args[@"mode"] unsignedCharValue]
+                             strength:[args[@"strength"] unsignedCharValue]
+                           groupCount:[args[@"groupCount"] unsignedCharValue]
+                            frequency:[args[@"frequency"] unsignedCharValue]
+                                pause:[args[@"pause"] unsignedCharValue]
+                                block:^(int code, id data) {
+            [self simple:code result:result action:@"controlVibration"];
+        }];
+    }
     else if ([m isEqualToString:@"getVibrationCount"]) {
         [DHBleCommand getRingMotorLevel:^(int code, id data) {
             [self handleCode:code result:result successBlock:^{
@@ -979,7 +1039,10 @@
             @"name": item.name ?: @"",
             @"mac": item.macAddr ?: @"",
             @"uuid": item.uuid ?: @"",
-            @"rssi": @(-labs(item.rssi))
+            @"rssi": @(-labs(item.rssi)),
+            @"deviceForm": @(item.deviceForm),
+            @"deviceBodyColor": @(item.deviceBodyColor),
+            @"deviceSize": @(item.deviceSize)
         }];
     }
 }
@@ -1005,6 +1068,8 @@
 
 - (void)centralManagerDidDisconnectPeripheral:(CBPeripheral *)peripheral {
     self.deviceFuncModel = nil;
+    self.singleMeasurementActive = NO;
+    if (self.compositeSession) [self finishCompositeMeasurement:-1];
     self.scanning = NO;
     [self cancelScanTimeout];
     [self fire:@"rwfit:connectState" data:[self connectStatePayload:@"disconnected" peripheral:peripheral extra:nil]];
@@ -1060,6 +1125,101 @@
         [self ok:result extra:nil];
     } else {
         [self fail:result code:code msg:[NSString stringWithFormat:@"%@ failed", action]];
+    }
+}
+
+- (void (^)(int, id))commandReply:(FlutterResult)result action:(NSString *)action {
+    return ^(int code, id data) {
+        [self simple:code result:result action:action];
+    };
+}
+
+- (void (^)(int, id))settingReply:(FlutterResult)result action:(NSString *)action key:(NSString *)key {
+    return ^(int code, id data) {
+        if (code != 0) {
+            [self simple:code result:result action:action];
+            return;
+        }
+        Class expected = [key isEqualToString:@"model"] ? NSString.class : NSNumber.class;
+        if (![data isKindOfClass:expected]) {
+            [self fail:result code:-1 msg:[@"missing " stringByAppendingString:key]];
+            return;
+        }
+        BOOL flag = [key isEqualToString:@"armed"] || [key isEqualToString:@"enabled"];
+        [self ok:result extra:@{key: flag ? @([data boolValue]) : data}];
+    };
+}
+
+// 停止时通过启动请求的 finishedBlock 收尾。按会话标识过滤重复或延迟回调。
+- (void)controlCompositeMeasurement:(NSInteger)type result:(FlutterResult)result {
+    if (self.singleMeasurementActive) {
+        [self fail:result code:-1 msg:@"single measurement in progress"];
+        return;
+    }
+    if (type == 1) {
+        if (self.compositeSession) {
+            [self fail:result code:-1 msg:@"composite measurement in progress"];
+            return;
+        }
+        self.compositeSession = [NSObject new];
+        self.compositeStart = result;
+    } else if (!self.compositeSession) {
+        [self ok:result extra:nil];
+        return;
+    } else if (self.compositeStop) {
+        [self fail:result code:-1 msg:@"composite measurement already stopping"];
+        return;
+    } else {
+        self.compositeStop = result;
+    }
+    NSObject *session = self.compositeSession;
+    [DHBleCommand controlCompositeMeasurement:type startedBlock:^{
+        if (self.compositeSession != session || !self.compositeStart) return;
+        [self ok:self.compositeStart extra:nil];
+        self.compositeStart = nil;
+    } dataBlock:^(NSArray<NSDictionary *> *results) {
+        if (self.compositeSession != session) return;
+        NSMutableArray *items = [NSMutableArray arrayWithCapacity:results.count];
+        for (NSDictionary *value in results) {
+            NSInteger dataType = [value[@"dataType"] integerValue];
+            NSInteger mapped;
+            switch (dataType) {
+                case BLE_KEY_HEART_RATE:     mapped = 1; break;
+                case BLE_KEY_BLOOD_OXYGEN:   mapped = 3; break;
+                case BLE_KEY_BLOOD_PRESSURE: mapped = 4; break;
+                case BLE_KEY_STRESS:         mapped = 8; break;
+                case BLE_KEY_BLOOD_SUGAR:    mapped = 9; break;
+                case BLE_KEY_TEMPERATURE:    mapped = 11; break;
+                case BLE_KEY_HRV:            mapped = 13; break;
+                default: mapped = dataType; break;
+            }
+            NSMutableDictionary *item = [@{
+                @"dataType": @(mapped),
+                @"dataValue": value[@"value"] ?: @0,
+                @"time": value[@"timestamp"] ?: @0
+            } mutableCopy];
+            if (dataType == BLE_KEY_BLOOD_PRESSURE) item[@"diastolic"] = value[@"extraValue"];
+            [items addObject:item];
+        }
+        [self fire:@"rwfit:compositeMeasurementData" data:@{@"results": items}];
+    } finishedBlock:^(int code) {
+        if (self.compositeSession == session) [self finishCompositeMeasurement:code];
+    }];
+}
+
+- (void)finishCompositeMeasurement:(int)code {
+    self.compositeSession = nil;
+    if (self.compositeStart) {
+        [self fail:self.compositeStart code:code == 0 ? -1 : code msg:@"composite measurement did not start"];
+        self.compositeStart = nil;
+    } else {
+        [self fire:@"rwfit:compositeMeasurementComplete" data:@{
+            @"isSuccess": @(code == 0), @"errorCode": @(code)
+        }];
+    }
+    if (self.compositeStop) {
+        [self simple:code result:self.compositeStop action:@"composite measurement stop"];
+        self.compositeStop = nil;
     }
 }
 
@@ -1119,7 +1279,11 @@
     NSNumber *ringMeasure = [notification.userInfo[@"ringMeasure"] isKindOfClass:[NSNumber class]]
         ? notification.userInfo[@"ringMeasure"] : nil;
     if (ringMeasure != nil && [ringMeasure integerValue] == 0) {
-        [self fire:@"rwfit:realtimeMeasureComplete" data:@{}];
+        self.singleMeasurementActive = NO;
+        NSInteger code = [notification.userInfo[@"code"] integerValue];
+        [self fire:@"rwfit:realtimeMeasureComplete" data:@{
+            @"isSuccess": @(code == 0), @"errorCode": @(code)
+        }];
     }
 }
 
@@ -1174,6 +1338,13 @@
 - (void)handleProtocolPush:(NSNotification *)notification {
     NSDictionary *userInfo = notification.userInfo ?: @{};
     NSUInteger dataType = [userInfo[@"dataType"] unsignedIntegerValue];
+    if (dataType == DHDevicePushTypeCountControl) {
+        NSNumber *armed = userInfo[@"dataValue"];
+        if ([armed isKindOfClass:NSNumber.class]) {
+            [self fire:@"rwfit:countControl" data:@{@"armed": @(armed.boolValue)}];
+        }
+        return;
+    }
     if (dataType == DHDevicePushTypeTouchEvent) {
         NSDictionary *event = [userInfo[@"dataValue"] isKindOfClass:NSDictionary.class]
             ? userInfo[@"dataValue"] : nil;
@@ -1609,6 +1780,7 @@
     return @{@"time": [self numberFromTimestamp:[model valueForKey:@"timestamp"]],
         @"date": [self stringValue:[model valueForKey:@"date"]],
         @"duration": @([[model valueForKey:@"duration"] integerValue]),
+        @"sleepCategory": @([[model valueForKey:@"sleepCategory"] integerValue]),
         @"beginTime": [self numberFromTimestamp:[model valueForKey:@"beginTime"]],
         @"endTime": [self numberFromTimestamp:[model valueForKey:@"endTime"]], @"items": items};
 }
@@ -1764,6 +1936,16 @@
         @"isSupportMotoVibrationLevel": @([model isSupportMotoVibrationLevel]),
         @"isSupportAlarmVibrationDuration": @([model isSupportAlarmVibrationDuration]),
         @"isSupportVibrationInterval": @([model isSupportVibrationInterval]),
+        @"isSupportVibrationControl": @([model isSupportVibrationControl]),
+        @"isSupportCountControl": @([model isSupportCountControl]),
+        @"isSupportPpgSampleRate": @([model isSupportPpgSampleRate]),
+        @"isSupportCustomerModel": @([model isSupportCustomerModel]),
+        @"isSupportDeviceSize": @([model isSupportDeviceSize]),
+        @"isSupportDeviceBodyColor": @([model isSupportDeviceBodyColor]),
+        @"isSupportVibrationSwitch": @([model isSupportVibrationSwitch]),
+        @"isSupportVibrationDuration": @([model isSupportVibrationDuration]),
+        @"isSupportCustomTextDisplay": @([model isSupportCustomTextDisplay]),
+        @"isSupportCompositeMeasurement": @([model isSupportCompositeMeasurement]),
         @"isStep": @([model isDataTypeActivity]),
         @"isSleep": @([model isDataTypeSleep]),
         @"isHr": @([model isDataTypeHeart]),

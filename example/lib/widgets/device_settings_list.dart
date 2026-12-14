@@ -9,6 +9,7 @@ import '../demo_controller.dart';
 import '../demo_theme.dart';
 import '../i18n.dart';
 import '../support_menu.dart';
+import 'composite_measurement_dialog.dart';
 
 class DeviceSettingsList extends StatefulWidget {
   const DeviceSettingsList({super.key, required this.controller});
@@ -24,12 +25,18 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
   final Set<String> _busyIds = {};
   StreamSubscription<SensorRawStoppedEvent>? _sensorStoppedSubscription;
   StreamSubscription<HeartRateCalibrationResult>? _calibrationSubscription;
+  StreamSubscription<bool>? _countControlSubscription;
 
   RwfitBle get _ring => widget.controller.ring;
 
   @override
   void initState() {
     super.initState();
+    _countControlSubscription = _ring.onCountControl.listen((armed) {
+      if (mounted && widget.controller.connected) {
+        _setValue(_FeatureId.countControl, _switchText(armed));
+      }
+    });
     _sensorStoppedSubscription = _ring.onSensorRawStopped.listen((_) {
       if (!mounted) return;
       setState(() {
@@ -55,6 +62,7 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
   void dispose() {
     _sensorStoppedSubscription?.cancel();
     _calibrationSubscription?.cancel();
+    _countControlSubscription?.cancel();
     super.dispose();
   }
 
@@ -202,6 +210,60 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
     try {
       await switch (setting.id) {
         _FeatureId.customNumber => _showCustomNumber(),
+        _FeatureId.compositeMeasurement => showDialog<void>(
+          context: context,
+          builder: (_) =>
+              CompositeMeasurementDialog(controller: widget.controller),
+        ),
+        _FeatureId.customTextDisplay => _showCustomText(),
+        _FeatureId.countControl => _editChoice(
+          setting,
+          [_switchText(false), _switchText(true)],
+          () async => await _ring.getCountControl() ? 1 : 0,
+          (i) => _ring.setCountControl(i == 1),
+        ),
+        _FeatureId.vibrationSwitch => _editChoice(
+          setting,
+          [_switchText(false), _switchText(true)],
+          () async => await _ring.getVibrationSwitch() ? 1 : 0,
+          (i) => _ring.setVibrationSwitch(i == 1),
+        ),
+        _FeatureId.deviceBodyColor => _editChoice(
+          setting,
+          [
+            demoTr('未设置', 'Unset'),
+            demoTr('黑色', 'Black'),
+            demoTr('粉色', 'Pink'),
+            demoTr('红色', 'Red'),
+            demoTr('银色', 'Silver'),
+            demoTr('金色', 'Gold'),
+          ],
+          _ring.getDeviceBodyColor,
+          _ring.setDeviceBodyColor,
+        ),
+        _FeatureId.ppgSampleRate => _editValue(
+          setting,
+          _ring.getPpgSampleRate,
+          (v) => _ring.setPpgSampleRate(int.parse(v)),
+          unit: ' Hz',
+        ),
+        _FeatureId.deviceSize => _editValue(
+          setting,
+          _ring.getDeviceSize,
+          (v) => _ring.setDeviceSize(int.parse(v)),
+        ),
+        _FeatureId.vibrationDuration => _editValue(
+          setting,
+          _ring.getVibrationDuration,
+          (v) => _ring.setVibrationDuration(int.parse(v)),
+          unit: ' ms',
+        ),
+        _FeatureId.customerModel => _editValue(
+          setting,
+          _ring.getCustomerModel,
+          _ring.setCustomerModel,
+          numeric: false,
+        ),
         _FeatureId.alarm => _manageAlarm(),
         _FeatureId.userInfo => _setDemoUserInfo(),
         _FeatureId.timeFormat => _configureTimeFormat(),
@@ -226,6 +288,7 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
         _FeatureId.heartRateAlert => _configureHeartRateAlert(),
         _FeatureId.bloodOxygenAlert => _configureBloodOxygenAlert(),
         _FeatureId.vibrationCount => _configureVibrationCount(),
+        _FeatureId.vibrationControl => _controlVibration(),
         _FeatureId.alarmVibration => _configureAlarmVibration(),
         _FeatureId.vibrationInterval => _configureVibrationInterval(),
         _FeatureId.countReminder => _configureCountReminder(),
@@ -631,6 +694,175 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
       ),
     );
     _saved(_FeatureId.bloodOxygenAlert, labels[index]);
+  }
+
+  bool _sameDevice(int generation) =>
+      mounted &&
+      widget.controller.connected &&
+      widget.controller.connectionGeneration == generation;
+
+  Future<void> _editChoice(
+    _FeatureSpec setting,
+    List<String> choices,
+    Future<int> Function() read,
+    Future<void> Function(int) write,
+  ) async {
+    final generation = widget.controller.connectionGeneration;
+    final index = await _choose([
+      demoTr('读取当前设置', 'Read current setting'),
+      ...choices,
+    ]);
+    if (index == null || !_sameDevice(generation)) return;
+    if (index == 0) {
+      final value = await read();
+      if (_sameDevice(generation)) {
+        _loaded(
+          setting.id,
+          value >= 0 && value < choices.length ? choices[value] : '$value',
+        );
+      }
+    } else {
+      await write(index - 1);
+      if (_sameDevice(generation)) _saved(setting.id, choices[index - 1]);
+    }
+  }
+
+  Future<void> _editValue(
+    _FeatureSpec setting,
+    Future<Object> Function() read,
+    Future<void> Function(String) write, {
+    bool numeric = true,
+    String unit = '',
+  }) async {
+    final generation = widget.controller.connectionGeneration;
+    var input = '';
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(setting.title),
+        content: TextField(
+          keyboardType: numeric ? TextInputType.number : TextInputType.text,
+          inputFormatters: [
+            numeric
+                ? FilteringTextInputFormatter.digitsOnly
+                : FilteringTextInputFormatter.allow(RegExp('[a-zA-Z0-9]')),
+          ],
+          maxLength: numeric ? 4 : 8,
+          decoration: InputDecoration(hintText: setting.subtitle),
+          onChanged: (text) => input = text,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(demoTr('取消', 'Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: Text(demoTr('读取', 'Read')),
+          ),
+          TextButton(
+            onPressed: () {
+              if (input.isNotEmpty) Navigator.pop(context, input);
+            },
+            child: Text(demoTr('设置', 'Set')),
+          ),
+        ],
+      ),
+    );
+    if (value == null || !_sameDevice(generation)) return;
+    if (value.isEmpty) {
+      final current = await read();
+      if (_sameDevice(generation)) _loaded(setting.id, '$current$unit');
+    } else {
+      await write(value);
+      if (_sameDevice(generation)) _saved(setting.id, '$value$unit');
+    }
+  }
+
+  Future<void> _showCustomText() async {
+    final generation = widget.controller.connectionGeneration;
+    var text = 'A627';
+    var duration = '5';
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(demoTr('自定义字符显示', 'Custom text')),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: text,
+              maxLength: 5,
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp('[a-zA-Z0-9]')),
+              ],
+              decoration: InputDecoration(labelText: demoTr('显示内容', 'Text')),
+              onChanged: (v) => text = v,
+            ),
+            TextFormField(
+              initialValue: duration,
+              maxLength: 3,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                labelText: demoTr('时长（1–255 秒）', 'Duration (1–255 s)'),
+              ),
+              onChanged: (v) => duration = v,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(demoTr('取消', 'Cancel')),
+          ),
+          TextButton(
+            onPressed: () {
+              if (text.isNotEmpty && duration.isNotEmpty) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: Text(demoTr('显示', 'Display')),
+          ),
+        ],
+      ),
+    );
+    if (send != true || !_sameDevice(generation)) return;
+    await _ring.showCustomText(text, int.parse(duration));
+    if (_sameDevice(generation)) _setValue(_FeatureId.customTextDisplay, text);
+  }
+
+  Future<void> _controlVibration() async {
+    final generation = widget.controller.connectionGeneration;
+    final index = await _choose([
+      demoTr('停止震动', 'Stop vibration'),
+      demoTr('中强度震动 3 次', 'Vibrate 3 times at medium strength'),
+      demoTr('持续震动，需手动停止', 'Vibrate continuously until stopped'),
+      demoTr('循环震动，每组 3 次，间隔 1 秒', 'Repeat 3 pulses with a 1-second pause'),
+    ]);
+    if (!mounted || index == null) return;
+    if (generation != widget.controller.connectionGeneration ||
+        !widget.controller.connected) {
+      _toast(demoTr('连接已变化，请重试', 'Connection changed; please retry'));
+      return;
+    }
+    await switch (index) {
+      0 => _ring.controlVibration(mode: 255, strength: 0),
+      1 => _ring.controlVibration(mode: 3, strength: 2),
+      2 => _ring.controlVibration(mode: 255, strength: 2),
+      _ => _ring.controlVibration(
+        mode: 255,
+        strength: 2,
+        groupCount: 3,
+        frequency: 2,
+        pause: 10,
+      ),
+    };
+    if (!mounted || generation != widget.controller.connectionGeneration) {
+      return;
+    }
+    _toast(demoTr('震动指令已发送', 'Vibration command sent'));
   }
 
   Future<void> _configureVibrationCount() async {
@@ -1068,6 +1300,69 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
   }
 
   List<_FeatureSpec> _supportedSettings(DemoCapabilities capabilities) => [
+    if (capabilities.has(DemoCapabilityKey.countControl))
+      _FeatureSpec(
+        id: _FeatureId.countControl,
+        title: demoTr('计数识别', 'Count recognition'),
+        subtitle: demoTr(
+          '开启或关闭识别，保留累计计数',
+          'Toggle recognition without resetting the count',
+        ),
+      ),
+    if (capabilities.has(DemoCapabilityKey.ppgSampleRate))
+      _FeatureSpec(
+        id: _FeatureId.ppgSampleRate,
+        title: demoTr('PPG 采样率', 'PPG sample rate'),
+        subtitle: demoTr(
+          '0–1000 Hz，以固件支持为准',
+          '0–1000 Hz, subject to firmware support',
+        ),
+      ),
+    if (capabilities.has(DemoCapabilityKey.customerModel))
+      _FeatureSpec(
+        id: _FeatureId.customerModel,
+        title: demoTr('客户型号', 'Customer model'),
+        subtitle: demoTr('1–8 个英文字母或数字', '1–8 letters or digits'),
+      ),
+    if (capabilities.has(DemoCapabilityKey.deviceSize))
+      _FeatureSpec(
+        id: _FeatureId.deviceSize,
+        title: demoTr('设备尺寸', 'Device size'),
+        subtitle: demoTr(
+          '尺寸号 0–255，0 表示未设置',
+          'Size 0–255, 0 clears the setting',
+        ),
+      ),
+    if (capabilities.has(DemoCapabilityKey.deviceBodyColor))
+      _FeatureSpec(
+        id: _FeatureId.deviceBodyColor,
+        title: demoTr('设备颜色', 'Device color'),
+        subtitle: demoTr('读取或更改设备外观颜色', 'Read or change the body color'),
+      ),
+    if (capabilities.has(DemoCapabilityKey.vibrationSwitch))
+      _FeatureSpec(
+        id: _FeatureId.vibrationSwitch,
+        title: demoTr('震动总开关', 'Master vibration switch'),
+        subtitle: demoTr('开启或关闭设备震动', 'Turn device vibration on or off'),
+      ),
+    if (capabilities.has(DemoCapabilityKey.vibrationDuration))
+      _FeatureSpec(
+        id: _FeatureId.vibrationDuration,
+        title: demoTr('单次震动时长', 'Vibration duration'),
+        subtitle: demoTr('每次震动 100–1000 毫秒', '100–1000 ms per pulse'),
+      ),
+    if (capabilities.has(DemoCapabilityKey.customTextDisplay))
+      _FeatureSpec(
+        id: _FeatureId.customTextDisplay,
+        title: demoTr('自定义字符显示', 'Custom text'),
+        subtitle: demoTr('显示 1–5 个英文字母或数字', 'Display 1–5 letters or digits'),
+      ),
+    if (capabilities.has(DemoCapabilityKey.compositeMeasurement))
+      _FeatureSpec(
+        id: _FeatureId.compositeMeasurement,
+        title: demoTr('实时综合检测', 'Composite measurement'),
+        subtitle: demoTr('一次检测多项健康数据', 'Measure several metrics together'),
+      ),
     if (capabilities.has(DemoCapabilityKey.customNumberDisplay))
       _FeatureSpec(
         id: _FeatureId.customNumber,
@@ -1226,6 +1521,12 @@ class _DeviceSettingsListState extends State<DeviceSettingsList> {
         title: demoTr('血氧报警', 'Blood-oxygen alert'),
         subtitle: demoTr('设置血氧下限', 'Configure the blood-oxygen lower limit'),
       ),
+    if (capabilities.has(DemoCapabilityKey.vibrationControl))
+      _FeatureSpec(
+        id: _FeatureId.vibrationControl,
+        title: demoTr('自定义震动', 'Vibration control'),
+        subtitle: demoTr('单轮、持续、循环或停止', 'Single, continuous, repeat or stop'),
+      ),
     if (capabilities.has(DemoCapabilityKey.vibrationLevel))
       _FeatureSpec(
         id: _FeatureId.vibrationCount,
@@ -1306,6 +1607,15 @@ class _FeatureSpec {
 }
 
 abstract final class _FeatureId {
+  static const countControl = 'countControl';
+  static const ppgSampleRate = 'ppgSampleRate';
+  static const customerModel = 'customerModel';
+  static const deviceSize = 'deviceSize';
+  static const deviceBodyColor = 'deviceBodyColor';
+  static const vibrationSwitch = 'vibrationSwitch';
+  static const vibrationDuration = 'vibrationDuration';
+  static const customTextDisplay = 'customTextDisplay';
+  static const compositeMeasurement = 'compositeMeasurement';
   static const customNumber = 'customNumber';
   static const userInfo = 'userInfo';
   static const timeFormat = 'timeFormat';
@@ -1331,6 +1641,7 @@ abstract final class _FeatureId {
   static const heartRateAlert = 'heartRateAlert';
   static const bloodOxygenAlert = 'bloodOxygenAlert';
   static const vibrationCount = 'vibrationCount';
+  static const vibrationControl = 'vibrationControl';
   static const alarmVibration = 'alarmVibration';
   static const vibrationInterval = 'vibrationInterval';
   static const countReminder = 'countReminder';
@@ -1358,6 +1669,13 @@ abstract final class _FeatureId {
     heartRateAlert,
     bloodOxygenAlert,
     vibrationCount,
+    countControl,
+    ppgSampleRate,
+    customerModel,
+    deviceSize,
+    deviceBodyColor,
+    vibrationSwitch,
+    vibrationDuration,
     alarmVibration,
     vibrationInterval,
     countReminder,

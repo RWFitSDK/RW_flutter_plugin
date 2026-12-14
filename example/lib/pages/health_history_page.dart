@@ -31,8 +31,21 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
   void initState() {
     super.initState();
     _completeSubscription = widget.controller.ring.onRealtimeMeasureComplete
-        .listen((_) {
-          if (mounted) setState(() => _measuring = false);
+        .listen((result) {
+          if (!mounted) return;
+          setState(() => _measuring = false);
+          if (!result.isSuccess && result.errorCode == 9) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  demoTr(
+                    '本次检测失败，请检查佩戴后重试',
+                    'Measurement failed. Check the fit and try again.',
+                  ),
+                ),
+              ),
+            );
+          }
         });
   }
 

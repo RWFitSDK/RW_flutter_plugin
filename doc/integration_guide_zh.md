@@ -8,7 +8,7 @@
 
 - Dart SDK `^3.12.0`、Flutter `>=3.3.0`
 - Android minSdk **24**（Android 7.0 及以上）、compileSdk 35
-- iOS **15.0+**（随 260922 版 SDK 提升）；支持模拟器构建和运行，蓝牙功能需使用真机测试
+- iOS **15.0+**，蓝牙功能需使用真机测试
 
 ### 1.2 相关术语
 
@@ -16,12 +16,12 @@
 - **设备**：RWFIT 智能戒指
 - **上传**：设备向 App 发送数据
 - **下发**：App 向设备发送数据
-- **全量下发**：协议要求整批回传的写操作（如闹钟），改一条也要整批回发
+- **全量下发**：修改单个项目时也要提交完整列表，例如闹钟列表
 
 ### 1.3 注意事项
 
 1. 使用此插件最好结合示例工程 `example/`；参考例子只需关注扫描页与设备页两个页面代码即可。
-2. 所有请求-响应方法返回 `Future`，失败抛 `RwfitException(code, message)`；事件流为 typed `Stream`，页面 `dispose` 时须 `cancel()`，避免事件叠加。
+2. 使用 `await` 等待请求结果，用 `try/catch` 处理异常。页面销毁时调用订阅的 `cancel()`，避免重复接收事件。
 3. **iOS 支持模拟器构建和运行**，但模拟器无法扫描或连接真实蓝牙设备；蓝牙功能请使用真机测试。
 
 ---
@@ -30,7 +30,10 @@
 
 ### 第1步：引入插件
 
-克隆仓库后，`example/` 已用 path 依赖指向插件本体（`path: ../`），开箱即用，进目录直接运行即可验证环境：
+> [!NOTE]
+> 插件 `0.1.0` 内置 Android `RW_SDK_V2_20261212` 和 iOS `RW_SDK_V2_261212`。
+
+运行示例工程：
 
 ```bash
 git clone https://github.com/RWFitSDK/RW_flutter_plugin.git
@@ -47,7 +50,7 @@ dependencies:
   rwfit_ble:
     git:
       url: https://github.com/RWFitSDK/RW_flutter_plugin.git
-      ref: v0.0.10   # 锁定版本，升级时改这里
+      ref: v0.1.0   # 锁定版本，升级时改这里
   # 下方权限申请示例使用；也可替换为 App 现有的权限管理方案
   permission_handler: ^12.0.2
 ```
@@ -56,7 +59,7 @@ dependencies:
 flutter pub get          # 升级版本改 ref 后：flutter pub upgrade rwfit_ble
 ```
 
-> iOS 首次构建会自动 `pod install`（无需自定义基座）。
+> 首次构建 iOS 应用时无需手动运行 `pod install`。
 
 ### 第2步：平台配置
 
@@ -64,7 +67,7 @@ flutter pub get          # 升级版本改 ref 后：flutter pub upgrade rwfit_b
 
 `android/app/build.gradle.kts`：`minSdk = 24`
 
-> ⚠️ **必需：注册插件内置的原生 SDK 仓库**。`pub get` 成功 ≠ 能构建。插件随包内置了 RW 戒指原生 SDK 的 AAR（`com.rwfit:blesdk-rwfit`），位于插件目录的 `android/repo`。**Gradle 解析 `:app` 的传递依赖时用的是 App 自己的仓库列表，插件内部声明的仓库不会传递过来**，所以必须在 **App 侧**把插件目录下的 `repo` 注册为本地 maven 仓库，否则构建报 `Could not find com.rwfit:blesdk-rwfit:2.260922`。详见「第 2 步：平台配置」。
+> **必需**：在 App 中注册下方本地 Maven 仓库。若构建提示 `Could not find com.rwfit:blesdk-rwfit:2.261212`，请检查仓库配置。
 
 在你的 App 根目录 `android/build.gradle.kts` 的 `allprojects.repositories` 中加一行（Kotlin DSL）：
 
@@ -73,8 +76,6 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        // RWFIT 插件内置原生 SDK 仓库。用 :rwfit_ble 子工程的 projectDir，
-        // path 依赖与 git 依赖（pub-cache 路径带 commit hash）都自动适配，无需写死路径。
         maven { url = uri("${project(":rwfit_ble").projectDir}/repo") }
     }
 }
@@ -109,7 +110,7 @@ Android 12+ 需**运行时动态申请** `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT`。
 
 **iOS**
 
-iOS SDK 以同时包含真机和模拟器切片的 `DHBleSDK.xcframework` 提供。模拟器可用于构建和界面调试，但不能扫描或连接真实蓝牙设备。
+可在模拟器上调试界面。扫描和连接设备请使用真机。
 
 `Info.plist`：
 
@@ -125,6 +126,7 @@ iOS SDK 以同时包含真机和模拟器切片的 `DHBleSDK.xcframework` 提供
 ```dart
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:rwfit_ble/rwfit_ble.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -140,14 +142,16 @@ if (Platform.isAndroid) {
 await RwfitBle.instance.init();
 ```
 
-> 插件以 Dart 源码 + 内置原生 SDK 形式分发，无原生混淆配置需求。
+> 无需额外配置混淆规则。
 
 ---
 
 ## 3. 接口说明（API Reference）
 
-> 所有方法返回 `Future`，调用失败抛 `RwfitException(code, message)`。普通读写指令等待设备响应；扫描、连接、查找设备、关机/恢复出厂、健康同步及 OTA 等启动型方法仅表示任务已发起，最终状态通过对应事件确认。
-> 事件流通过 typed `Stream` 暴露，需在页面 `dispose` 时 `cancel()`。
+> 调用设备指令时用 `await` 等待结果，失败时捕获 `RwfitException`。普通读写指令返回时已收到设备响应。扫描、连接、查找设备、关机、恢复出厂设置、健康同步及 OTA 等操作返回时仅表示任务已发起，请监听相应事件确认最终状态。
+> 使用 `listen()` 订阅事件，页面销毁时调用订阅的 `cancel()`。
+
+下文示例中，`ring` 为 `RwfitBle.instance`，`menu` 为当前设备的 `onFunctionMenu` 事件。每条读写指令请等待返回后再发送下一条。参数和错误处理见 §4.1。
 
 ### 3.1 设备搜索、连接、绑定与重连
 
@@ -166,6 +170,9 @@ await RwfitBle.instance.init();
 | `name` | `String` | 设备名称 |
 | `mac` | `String` | MAC 地址 |
 | `rssi` | `int` | 信号强度 |
+| `deviceForm` | `int` | 产品形态，0/1 戒指、2/3 手链、4/5 手环（每组依次为无屏/有屏），6 手表，-1 未提供或不支持 |
+| `deviceBodyColor` | `int` | 0 未设置、1 黑、2 粉、3 红、4 银、5 金，-1 未提供或不支持 |
+| `deviceSize` | `int` | 尺寸号，0 未设置，-1 未提供或不支持 |
 | `uuid` | `String?` | **仅 iOS**，设备主标识；连接时必须回传 |
 
 ```dart
@@ -210,13 +217,13 @@ await ring.startScan();
 #### 3.1.5 本地绑定、自动重连与解绑
 
 > [!IMPORTANT]
-> 与原生 SDK 一致，本地绑定/持久化需 App 自行实现（参考 `example/lib/device_store.dart`）。连接就绪时保存设备 `{name, mac, uuid}`，下次启动读取后重连。iOS 重连前需先 `iosSetBindedStatus(true)`。推荐做法见「4.3 重连与设备持久化」。
+> 连接就绪后保存设备的 `{name, mac, uuid}`，下次启动时读取并重连。iOS 重连前先调用 `iosSetBindedStatus(true)`。示例见 §4.3 和 `example/lib/device_store.dart`。
 
 | 方法 | 参数 | 返回 | 说明 |
 |--------------|------|------|------|
-| `reconnect([BleDevice? device])` | 可选，Android 需传(含 mac)；iOS 可空(走内置重连) | `Future<void>` | 重连已绑定设备 |
-| `iosSetBindedStatus(bool isBinded)` | `isBinded`：绑定状态 | `Future<void>` | **iOS 专用**，Android no-op |
-| `unbind()` | 无 | `Future<void>` | 解绑设备（Android 下发解绑指令；iOS 清除绑定态+断开） |
+| `reconnect([BleDevice? device])` | Android 传入含 `mac` 的设备，iOS 可省略参数 | `Future<void>` | 重连已绑定设备 |
+| `iosSetBindedStatus(bool isBinded)` | `isBinded`：绑定状态 | `Future<void>` | 仅 iOS |
+| `unbind()` | 无 | `Future<void>` | 解除绑定并断开连接，设备离线时也可调用 |
 
 #### 3.1.6 设备功能配置表
 
@@ -235,7 +242,7 @@ await ring.startScan();
 
 **功能属性：**
 
-`onFunctionMenu.raw` 与 `getFunctionList()['supportMenu']` 返回相同的功能属性：
+收到 `onFunctionMenu` 后，通过 `menu.isSupportCountControl` 等属性检查设备是否支持对应功能。也可按字段名读取 `menu.raw` 或 `(await ring.getFunctionList())['supportMenu']`。
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
@@ -253,6 +260,7 @@ await ring.startScan();
 | `isSupportMotoVibrationLevel` | `bool` | 是否支持马达震动等级 |
 | `isSupportAlarmVibrationDuration` | `bool` | 是否支持闹钟震动次数设置 |
 | `isSupportVibrationInterval` | `bool` | 是否支持震动间隔时长设置 |
+| `isSupportVibrationControl` | `bool` | 是否支持自定义震动控制 |
 | `isStep` | `bool` | 是否支持计步 |
 | `isHr` | `bool` | 是否支持心率 |
 | `isBloodPress` | `bool` | 是否支持血压 |
@@ -288,6 +296,15 @@ await ring.startScan();
 | `isFactoryReset` | `bool` | 是否支持恢复出厂设置 |
 | `isPushMessage` | `bool` | 是否支持消息推送 |
 | `isSupportCustomNumberDisplay` | `bool` | 是否支持自定义数字显示 |
+| `isSupportCountControl` | `bool` | 是否支持计数识别 |
+| `isSupportPpgSampleRate` | `bool` | 是否支持PPG 采样率 |
+| `isSupportCustomerModel` | `bool` | 是否支持客户型号 |
+| `isSupportDeviceSize` | `bool` | 是否支持设备尺寸 |
+| `isSupportDeviceBodyColor` | `bool` | 是否支持设备颜色 |
+| `isSupportVibrationSwitch` | `bool` | 是否支持震动总开关 |
+| `isSupportVibrationDuration` | `bool` | 是否支持单次震动时长 |
+| `isSupportCustomTextDisplay` | `bool` | 是否支持自定义字符显示 |
+| `isSupportCompositeMeasurement` | `bool` | 是否支持实时综合检测 |
 
 **获取方式：**
 
@@ -307,8 +324,8 @@ await ring.startScan();
 
 | 方法 | 参数 | 返回 | 说明 |
 |------|------|------|------|
-| `getSdkVersion()` | 无 | `Future<String>` 原生 SDK 版本号 | |
-| `getPluginVersion()` | 无 | `Future<String>` 格式 `pluginVer_sdkVer` | 插件额外提供 |
+| `getSdkVersion()` | 无 | `Future<String>` | 获取 SDK 版本 |
+| `getPluginVersion()` | 无 | `Future<String>` | 获取插件和 SDK 版本，格式为 `pluginVer_sdkVer` |
 
 ##### 3.2.1.1 获取蓝牙 MAC 地址
 
@@ -353,6 +370,10 @@ debugPrint('MAC: $mac');
 | `deviceClazz` | `String` | 设备型号 |
 | `deviceNo` | `String` | 固件版本号 |
 | `uiVersion` | `String` | UI 版本 |
+| `customerModel` | `String` | 客户型号 |
+| `deviceForm` | `int` | 产品形态，0/1 戒指、2/3 手链、4/5 手环（每组依次为无屏/有屏），6 手表，-1 未提供或不支持 |
+| `deviceBodyColor` | `int` | 0 未设置、1 黑、2 粉、3 红、4 银、5 金，-1 未提供或不支持 |
+| `deviceSize` | `int` | 尺寸号，0 未设置，-1 未提供或不支持 |
 
 > [!CAUTION]
 > `deviceClazz` 是 OTA 固件匹配的关键字段。升级前必须确认设备返回的 `deviceClazz` 与设备厂家提供的升级文件适用型号完全一致。
@@ -382,7 +403,7 @@ debugPrint('MAC: $mac');
 |------|------|------|------|
 | `getVideoHid()` | 无 | `Future<int>` hidOpen 值 | 获取 HID 模式 |
 | `setVideoHid(int hidOpen)` | `hidOpen`：0=关闭, 1=视频, 2=Book, 3=Music | `Future<void>` | 设置 HID 模式 |
-| `createOrRemoveBond(int type, String mac)` | `type`：1=配对，2=取消<br>`mac`：设备 MAC | `Future<bool>` 是否成功发起操作 | **Android 专用**，用于视频 HID 系统配对；iOS no-op 返回 `false` |
+| `createOrRemoveBond(int type, String mac)` | `type`：1=配对，2=取消<br>`mac`：设备 MAC | `Future<bool>` 是否成功发起操作 | 仅限 Android，用于视频 HID 系统配对 |
 
 ##### 3.2.1.6 获取与设置LED亮屏强度
 
@@ -409,7 +430,7 @@ debugPrint('MAC: $mac');
 
 > 功能配置表属性：`isTakePhoto`，通过 `menu.raw['isTakePhoto'] == true` 判断是否支持。
 >
-> App 需自行实现相机页面（可使用 Flutter 相机库），负责相机权限、拍照和保存照片。仅打开手机系统相机无法实现本功能。
+> 请在 App 的相机页面申请相机权限、接收拍照事件并保存照片。仅打开系统相机无法使用遥控拍照。
 
 | 方法 | 参数 | 返回 |
 |------|------|------|
@@ -469,7 +490,7 @@ try {
 |------|------|------|------|
 | `setAlarm(List<Alarm> alarms)` | 完整闹钟列表 | `Future<void>` | **全量下发**所有闹钟 |
 
-> ⚠️ 协议不支持单独修改某个闹钟，任何修改都要 `getAlarm → copyWith → setAlarm` 整批下发。
+> 修改任一闹钟时，先用 `getAlarm()` 读取全部闹钟，再用 `copyWith()` 修改目标项，最后用 `setAlarm()` 提交完整列表。
 
 **`Alarm` 字段：**
 
@@ -526,8 +547,8 @@ try {
 
 | 方法 | 参数 | 返回 | 平台 | 说明 |
 |------|------|------|------|------|
-| `pushMessage(Map<String, dynamic> msg)` | 见下表 | `Future<void>` | **Android** | APP 主动推消息到设备显示；iOS no-op |
-| `setNotificationSwitch(Map<String, dynamic> switches)` | 见下表 | `Future<void>` | **iOS** | 设置 ANCS 通知转发开关；Android no-op |
+| `pushMessage(Map<String, dynamic> msg)` | 见下表 | `Future<void>` | **Android** | APP 主动推消息到设备显示 |
+| `setNotificationSwitch(Map<String, dynamic> switches)` | 见下表 | `Future<void>` | **iOS** | 设置 ANCS 通知转发开关 |
 | `getNotificationSwitch()` | 无 | `Future<Map<String, dynamic>>` | **iOS** | 获取通知开关状态；Android 返回 `{}` |
 
 **`pushMessage` 参数 Map：**
@@ -566,7 +587,7 @@ try {
 
 | 方法 / Stream | 参数 | 返回 | 平台 | 说明 |
 |--------------|------|------|------|------|
-| `controlPhone(CallControlAction action)` | `answer` 或 `reject` | `Future<void>` | **Android** | 向设备发送接听/拒接状态；iOS no-op |
+| `controlPhone(CallControlAction action)` | `answer` 或 `reject` | `Future<void>` | **Android** | 向设备发送接听/拒接状态 |
 | `onCallControl` | — | `Stream<CallControlEvent>` | **Android** | 设备主动发来的接听/拒接动作 |
 
 **`CallControlEvent` 字段：**
@@ -574,9 +595,9 @@ try {
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `action` | `CallControlAction?` | `answer`=接听，`reject`=拒接；未知值为 null |
-| `rawValue` | `int` | Android SDK 的原始回调值：1=接听，2=拒接 |
+| `rawValue` | `int` | 1 接听，2 拒接 |
 
-> iOS 通话由系统处理；调用 `controlPhone` 为 no-op，`onCallControl` 不会上报。
+> 仅在 Android 上调用 `controlPhone` 和订阅 `onCallControl`。
 
 ###### 3.2.1.14.3 音乐控制
 
@@ -675,9 +696,9 @@ iOS 音乐控制由系统处理。
 
 **`TouchAction` 枚举值：** `singleTap`, `doubleTap`, `tripleTap`, `longPress`, `swing`, `fallDetected`, `cameraTakePicture`, `musicPlay`, `musicPause`, `musicPrev`, `musicNext`, `musicVolumeUp`, `musicVolumeDown`, `unknown`
 
-> **跌落事件**：`keyType == 2` 时为跌倒检测上报，`action == TouchAction.fallDetected`（跌落时 `touchType` 默认为 1）。需先开启 [3.2.1.24 跌落提醒设置](#3124-跌落提醒设置)，设备检测到跌落时才会经本通道上报；两端行为一致。
+> 先开启 [3.2.1.24 跌落提醒设置](#32124-跌落提醒设置)，再监听 `onTouchEvent`。当 `keyType == 2` 且 `action == TouchAction.fallDetected` 时，表示设备检测到跌落。
 
-> 拍照动作两端均支持；音乐控制依赖平台系统能力，仅 Android 支持。
+> Android 和 iOS 均支持拍照事件。音乐控制事件仅限 Android。
 
 ##### 3.2.1.22 震动间隔时长设置与获取
 
@@ -720,11 +741,7 @@ iOS 音乐控制由系统处理。
 
 ##### 3.2.1.29 久坐提醒设置与获取
 
-> 功能配置表属性：`isSupportSedentary`（Dart 侧 `FunctionMenu.isSupportSedentary`）。仅支持该能力的设备可使用。
->
-> 对应原生 Android / iOS SDK 文档 §3.2.1.29，接口语义一致。
->
-> 在指定时段内，设备检测到用户持续久坐超过提醒间隔后震动提醒。
+> 先检查 `menu.isSupportSedentary`。在指定时段内，持续久坐超过提醒间隔时，设备会震动提醒。
 
 方法说明：
 
@@ -761,11 +778,7 @@ await ring.setSedentaryReminder(ReminderConfig(
 
 ##### 3.2.1.30 喝水提醒设置与获取
 
-> 功能配置表属性：`isDrink`（Dart 侧 `FunctionMenu.isDrink`）。仅支持该能力的设备可使用。
->
-> 对应原生 Android / iOS SDK 文档 §3.2.1.30，接口语义一致。
->
-> 在指定时段内，设备按提醒间隔周期性震动提醒喝水。
+> 先检查 `menu.isDrink`。在指定时段内，设备会按设定间隔震动提醒喝水。
 
 方法说明：
 
@@ -780,6 +793,7 @@ ReminderConfig 参数说明：与 3.2.1.29 相同（`isOpen` 为喝水提醒开�
 ```dart
 // 查询当前配置
 final config = await ring.getDrinkReminder();
+debugPrint(config.intervalMinutes.toString());
 
 // 设置：开启，08:00-22:00，间隔 30 分钟
 await ring.setDrinkReminder(ReminderConfig(
@@ -790,13 +804,41 @@ await ring.setDrinkReminder(ReminderConfig(
 ));
 ```
 
+##### 3.2.1.31 自定义震动控制
+
+收到 `onFunctionMenu` 后，先检查 `menu.isSupportVibrationControl`。每条指令返回后再发送下一条。
+
+`Future<void> controlVibration({required int mode, required int strength, int groupCount = 0, int frequency = 0, int pause = 0})`
+
+| 参数 | 取值 |
+| --- | --- |
+| `mode` | 1–15 表示单轮震动次数，255 表示持续或循环震动 |
+| `strength` | 1 弱，2 中，3 强，0 停止并忽略循环参数 |
+| `groupCount` | 每组 1–15 次 |
+| `frequency` | 组内每秒 1–10 次 |
+| `pause` | 组间停顿 1–255，单位为 100 毫秒 |
+
+单轮及持续震动使用后三项的默认值 0。循环震动需将 `mode` 设为 255 并同时填写后三项。参数无效时抛出 `ArgumentError`，设备指令失败时抛出 `RwfitException`。
+
+```dart
+if (menu.isSupportVibrationControl) {
+  await ring.controlVibration(mode: 3, strength: 2);
+  // 上例为中强度震动 3 次。下方依次为持续、循环、停止，按需单独调用。
+  // await ring.controlVibration(mode: 255, strength: 2);
+  // await ring.controlVibration(
+  //   mode: 255, strength: 2, groupCount: 3, frequency: 2, pause: 10,
+  // );
+  // await ring.controlVibration(mode: 255, strength: 0);
+}
+```
+
 ##### 3.2.1.32 自定义数字显示
 
 功能配置表属性：`isSupportCustomNumberDisplay`。仅支持该能力的设备可使用。
 
 `Future<void> showCustomNumber(int number)`
 
-将 App 指定的数字显示到设备，3 秒后退出。再次调用会更新数字并重新计时 3 秒。数字的含义由 App 自行定义。支持 0–9999；小于 0 按 0，大于 9999 按 9999 处理。调用成功后无需等待 3 秒即可继续操作；失败抛出 `RwfitException`。
+将 App 指定的数字显示到设备，3 秒后退出。再次调用会更新数字并重新计时 3 秒。请传入 0–9999 的整数。调用成功后无需等待 3 秒即可继续操作；失败抛出 `RwfitException`。
 
 ```dart
 // 收到 onFunctionMenu 并确认支持后调用
@@ -805,16 +847,120 @@ if (menu.isSupportCustomNumberDisplay) {
 }
 ```
 
+##### 3.2.1.33 计数识别开关与状态推送
+
+调用前检查 `menu.isSupportCountControl`。开启或关闭识别会保留累计计数。`getCountControl()` 读取当前状态，`onCountControl` 只推送状态变化。实时计数值仍从 `onRealtimeData` 的 `HealthType.muslimCount` 获取。
+
+- `Future<void> setCountControl(bool armed)`
+- `Future<bool> getCountControl()`
+- `Stream<bool> get onCountControl`
+
+```dart
+if (menu.isSupportCountControl) {
+  final changes = ring.onCountControl.listen((armed) => debugPrint('armed=$armed'));
+  try {
+    await ring.setCountControl(true);
+    debugPrint((await ring.getCountControl()).toString());
+  } finally {
+    await changes.cancel();
+  }
+}
+```
+
+##### 3.2.1.34 客户型号设置与查询
+
+调用前检查 `menu.isSupportCustomerModel`。`model` 由 1–8 个英文字母或数字组成。可通过 `FirmwareInfo.customerModel` 读取。此设置只改变业务标识，OTA 固件匹配仍使用 `FirmwareInfo.deviceClazz`。
+
+- `Future<void> setCustomerModel(String model)`
+- `Future<String> getCustomerModel()`
+
+```dart
+if (menu.isSupportCustomerModel) {
+  await ring.setCustomerModel('MODEL001');
+  debugPrint((await ring.getCustomerModel()).toString());
+}
+```
+
+##### 3.2.1.35 自定义字符显示与时长
+
+调用前检查 `menu.isSupportCustomTextDisplay`。`text` 只能包含英文字母或数字，不能为空。超过 5 个字符时显示前 5 个。`durationSeconds` 取 1–255 秒。设备确认指令后即返回，再次调用会更新内容并重新计时。
+
+- `Future<void> showCustomText(String text, int durationSeconds)`
+
+```dart
+if (menu.isSupportCustomTextDisplay) {
+  await ring.showCustomText('A627', 5);
+}
+```
+
+##### 3.2.1.36 设备外观颜色设置与查询
+
+调用前检查 `menu.isSupportDeviceBodyColor`。`color` 可取 0 未设置、1 黑、2 粉、3 红、4 银、5 金。扫描结果和设备信息中的 `deviceBodyColor` 为 `-1` 时表示设备未提供该字段或不支持该功能。`-1` 不能用于设置。
+
+- `Future<void> setDeviceBodyColor(int color)`
+- `Future<int> getDeviceBodyColor()`
+
+```dart
+if (menu.isSupportDeviceBodyColor) {
+  await ring.setDeviceBodyColor(4);
+  debugPrint((await ring.getDeviceBodyColor()).toString());
+}
+```
+
+##### 3.2.1.37 震动总开关设置与查询
+
+调用前检查 `menu.isSupportVibrationSwitch`。`enabled` 为 `true` 时开启设备震动，为 `false` 时关闭。主动发送一次震动指令见 §3.2.1.31。
+
+- `Future<void> setVibrationSwitch(bool enabled)`
+- `Future<bool> getVibrationSwitch()`
+
+```dart
+if (menu.isSupportVibrationSwitch) {
+  await ring.setVibrationSwitch(true);
+  debugPrint((await ring.getVibrationSwitch()).toString());
+}
+```
+
+##### 3.2.1.38 设备尺寸设置与查询
+
+调用前检查 `menu.isSupportDeviceSize`。`size` 为 0–255 的整数，9 表示 9 号，0 表示未设置。扫描结果和设备信息中的 `deviceSize` 为 `-1` 时表示未提供或不支持，不能将该值传给设置接口。
+
+- `Future<void> setDeviceSize(int size)`
+- `Future<int> getDeviceSize()`
+
+```dart
+if (menu.isSupportDeviceSize) {
+  await ring.setDeviceSize(9);
+  debugPrint((await ring.getDeviceSize()).toString());
+}
+```
+
+##### 3.2.1.39 单次震动时长设置与查询
+
+调用前检查 `menu.isSupportVibrationDuration`。`durationMs` 为一次震动持续的毫秒数，范围 100–1000。震动之间的间隔见 §3.2.1.22，闹钟震动次数见 §3.2.1.20。
+
+- `Future<void> setVibrationDuration(int durationMs)`
+- `Future<int> getVibrationDuration()`
+
+```dart
+if (menu.isSupportVibrationDuration) {
+  await ring.setVibrationDuration(300);
+  debugPrint((await ring.getVibrationDuration()).toString());
+}
+```
+
 #### 3.2.2 健康数据同步(实时单次与全天检测)
 
-##### 3.2.2.1 实时检测-启动与关闭设备健康数据检测
+##### 3.2.2.0 实时单项检测
 
 | 方法 / Stream | 参数 | 返回 | 说明 |
 |--------------|------|------|------|
 | `startRealtimeMeasure(RealtimeMetric m)` | `m`：测量项枚举 | `Future<void>` | 开启实时测量 |
 | `stopRealtimeMeasure(RealtimeMetric m)` | `m`：测量项枚举 | `Future<void>` | 停止实时测量 |
 | `onRealtimeData` | — | `Stream<RealtimeData>` | 实时数据回调 |
-| `onRealtimeMeasureComplete` | — | `Stream<RealtimeMeasureResult>` | 单次测量完成回调；`isSuccess=false` 表示失败/超时（Android，`errorCode` 为 SDK 错误码，超时为 6；iOS 恒为成功） |
+| `onRealtimeMeasureComplete` | — | `Stream<RealtimeMeasureResult>` | 两端均返回本次检测的 `isSuccess` 和 `errorCode` |
+
+单项和综合检测中，`!result.isSuccess && result.errorCode == 9` 表示本次检测因未佩戴而失败。请提示用户佩戴后重试，勿根据检测结果判断当前佩戴状态。
 
 > ⚠️ **互斥约束**：同一时间只能开启一种测量类型，切换前必须先 `stop` 当前类型。
 
@@ -822,11 +968,17 @@ if (menu.isSupportCustomNumberDisplay) {
 `onRealtimeMeasureComplete`，收到回调后表示本次测量完成：
 
 ```dart
-final completeSub = ring.onRealtimeMeasureComplete.listen((_) {
-  print('测量完成');
+final completeSub = ring.onRealtimeMeasureComplete.listen((result) {
+  if (!result.isSuccess) debugPrint('errorCode=${result.errorCode}');
 });
-
-await ring.startRealtimeMeasure(RealtimeMetric.hr);
+try {
+  await ring.startRealtimeMeasure(RealtimeMetric.hr);
+  // 需要提前结束时调用 await ring.stopRealtimeMeasure(RealtimeMetric.hr)。
+} catch (_) {
+  await completeSub.cancel();
+  rethrow;
+}
+// 将 completeSub 保存在页面中，退出时调用 completeSub.cancel()。
 ```
 
 **`RealtimeMetric` 枚举：**
@@ -851,7 +1003,7 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 | `value` | `double` | 测量主值；血糖保留小数，体温为摄氏度实际值，其他整数测量值以 `.0` 表示 |
 | `diastolic` | `int?` | 舒张压（仅血压测量时有值） |
 | `timestampSec` | `int` | 测量时间戳，Unix 秒 |
-| `timestampMs` | `int` | **已废弃兼容 getter**，等于 `timestampSec * 1000`；新代码不要使用 |
+| `timestampMs` | `int` | 已弃用，请改用 `timestampSec`。如需毫秒，请使用 `timestampSec * 1000` |
 
 **`HealthType` 枚举：**
 
@@ -865,6 +1017,42 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 | `HealthType.muslimCount` | 10 | 赞念实时计数 |
 | `HealthType.temperature` | 11 | 实时体温（℃） |
 | `HealthType.hrv` | 13 | HRV |
+
+##### 3.2.2.1 实时综合检测
+
+先检查 `menu.isSupportCompositeMeasurement`。单项检测和综合检测互斥。启动前先订阅数据和结束事件，等待当前检测结束再切换。
+
+| 接口 | 返回 | 说明 |
+| --- | --- | --- |
+| `controlCompositeMeasurement(int type)` | `Future<void>` | 1 启动，设备确认后返回。0 停止，等待当前会话结束 |
+| `onCompositeMeasurementData` | `Stream<List<RealtimeData>>` | 每个事件保留同一批次的全部检测项 |
+| `onCompositeMeasurementComplete` | `Stream<RealtimeMeasureResult>` | 成功启动后，每轮返回一次结束状态和错误码 |
+
+一次检测可上报多个批次，每批的项目由设备决定。批内各项共用 Unix 秒时间戳 `timestampSec`，用 `type` 区分。血压的 `value` 为收缩压，`diastolic` 为舒张压。收到数据后仍需等待结束事件。启动被拒时直接抛出 `RwfitException`，不会产生本轮结束事件。
+
+```dart
+if (menu.isSupportCompositeMeasurement) {
+  final data = ring.onCompositeMeasurementData.listen((batch) {
+    for (final item in batch) {
+      debugPrint('${item.timestampSec} ${item.type} ${item.value} ${item.diastolic}');
+    }
+  });
+  final done = ring.onCompositeMeasurementComplete.listen((result) {
+    if (!result.isSuccess && result.errorCode == 9) {
+      debugPrint('本次检测因未佩戴而结束');
+    }
+  });
+  try {
+    await ring.controlCompositeMeasurement(1);
+  } catch (_) {
+    await data.cancel();
+    await done.cancel();
+    rethrow;
+  }
+  // 需要提前结束时调用 await ring.controlCompositeMeasurement(0)。
+  // 保存两个订阅，页面退出时调用 data.cancel() 和 done.cancel()。
+}
+```
 
 ##### 3.2.2.2 全天检测-设置健康数据全天监听间隔
 
@@ -916,6 +1104,8 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 
 ##### 3.2.2.3 全天检测-同步健康历史数据
 
+先订阅同步事件，再调用 `syncAllHealthData()`。方法返回仅表示已发起同步。每次 `onSyncResult` 返回一种健康数据，可包含多天记录。全部同步完成时收到 `onSyncFinish`，失败时收到 `onSyncError`。
+
 | 方法 / Stream | 参数 | 返回 | 说明 |
 |--------------|------|------|------|
 | `syncAllHealthData()` | 无 | `Future<void>` | 发起全量健康数据同步 |
@@ -944,7 +1134,7 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 | type | data item 典型字段 | 说明 |
 |------|-------------------|------|
 | `step` | `time`, `date`, `activityDataInterval`, `totalSteps`, `totalCalorie`, `totalDistance`, `items[{time,index,steps,calorie,distance}]` | 步数 |
-| `sleep` | `time`, `date`, `duration`, `beginTime`, `endTime`, `items[{len,sleepType}]` | 睡眠 |
+| `sleep` | `time`, `date`, `sleepCategory`, `duration`, `beginTime`, `endTime`, `items[{len,sleepType}]` | 睡眠 |
 | `hr` | `time`, `date`, `items[{time,hr}]` | 心率 |
 | `bo` | `time`, `date`, `items[{time,bloodOxy}]` | 血氧 |
 | `bp` | `time`, `date`, `items[{time,systolic,diastolic}]` | 血压 |
@@ -984,7 +1174,7 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 
 ###### 3.2.2.4.4 睡眠数据
 
-`sleep` 每个日期对象包含：
+同一天可以有多条睡眠记录。请逐条读取 `SyncResult.data`，用 `sleepCategory` 区分夜睡与小睡，避免按日期覆盖同一天的记录。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -992,11 +1182,12 @@ await ring.startRealtimeMeasure(RealtimeMetric.hr);
 | `date` | `String` | 日期，格式 `yyyyMMdd` |
 | `duration` | `int` | 睡眠总时长，单位分钟 |
 | `beginTime` / `endTime` | `int` | 入睡/醒来 Unix 时间戳，单位秒 |
+| `sleepCategory` | `int` | 整条记录的睡眠类别，0 夜睡，1 小睡 |
 | `items` | `List<Map>` | `{len, sleepType}`；`len` 单位分钟 |
 
 `sleepType`：0=清醒，1=浅睡，2=深睡，3=REM。
 
-> 此处是历史睡眠数据的状态值。`3.2.5.3` 中 1=深睡、2=浅睡、3=清醒、4=REM 属于另一套“传感器原始睡眠实时推送”协议，两套取值不要混用。
+> 实时睡眠数据（§3.2.5.3）使用不同的状态值。请勿与这里的 `sleepType` 混用。
 
 ###### 3.2.2.4.5 赞念数据
 
@@ -1038,6 +1229,7 @@ try {
   final response = await request.close();
   final body = await response.transform(utf8.decoder).join();
   final result = jsonDecode(body) as Map<String, dynamic>;
+  debugPrint(result['code'].toString());
 } finally {
   client.close();
 }
@@ -1161,10 +1353,10 @@ OTA 进度范围为 `0.0–1.0`。
 | `duration` | `int` | 运动时长（秒） |
 | `steps` | `int` | 步数 |
 | `distance` | `int` | 距离（米） |
-| `calorie` | `int` | 热量（Cal） |
+| `calorie` | `int` | 热量（cal），除以 1000 得到 kcal |
 | `heartRate` | `int` | 实时心率 |
-| `dataType` | `WorkoutDataType` | 对外固定为 `appWorkoutData` |
-| `rawDataType` | `int` | 对外固定为 `0x0223` |
+| `dataType` | `WorkoutDataType` | 固定为 `appWorkoutData` |
+| `rawDataType` | `int` | 固定为 `0x0223` |
 
 **`WorkoutDataType` 枚举：**
 
@@ -1191,7 +1383,7 @@ OTA 进度范围为 `0.0–1.0`。
 | `date` | `String` | 日期，格式 `yyyyMMdd` |
 | `sportType` | `int` | 运动类型 |
 | `duration` | `int` | 运动时长（秒） |
-| `step` / `distance` / `calorie` | `int` | 步数 / 距离（米）/ 热量（Cal） |
+| `step` / `distance` / `calorie` | `int` | 步数 / 距离（米）/ 热量（cal），除以 1000 得到 kcal |
 | `height` / `pressure` | `int` | 高度 / 气压 |
 | `cadence` / `speed` / `pace` | `int` / `double` / `int` | 步频 / 速度（m/h）/ 配速 |
 | `averageHeartRate` | `int` | 平均心率 |
@@ -1220,16 +1412,22 @@ final sportType = state.isRunning ? state.sportType : 7; // 7=跑步
 if (!state.isRunning) {
   await ring.controlWorkout(sportType, WorkoutControlType.start);
 }
+```
 
-// 根据用户操作暂停、继续或结束运动。
+用户点击结束运动时，使用上面的 `sportType` 和订阅 `sub`。
+
+```dart
 await ring.controlWorkout(sportType, WorkoutControlType.end);
 await ring.setWorkoutRealtimeEnabled(false);
 await sub.cancel();
 
 final reports = await ring.getWorkoutReports();
+debugPrint(reports.length.toString());
 ```
 
-#### 3.2.5 传感器原始数据
+#### 3.2.5 传感器原始数据（定制功能）
+
+使用前，请通过 `onFunctionMenu` 确认设备支持所需的数据类型，详见 [3.1.6 设备功能配置表](#316-设备功能配置表)。
 
 传感器控制组合由 `SensorRawSelection` 枚举统一约束：
 
@@ -1299,15 +1497,25 @@ final reports = await ring.getWorkoutReports();
 | 3 | 清醒 |
 | 4 | REM |
 
-以上是原始睡眠实时协议，与 3.2.2.4.4 的历史睡眠 `sleepType` 不同。
+请勿将实时睡眠状态值与历史睡眠数据的 `sleepType`（§3.2.2.4.4）混用。
 
-#### 3.2.6 录音
+##### 3.2.5.4 PPG 采样率设置与查询
 
-> 智能录音戒指的录音控制、状态查询与录音文件管理(文件列表/下载/删除/格式化)。
->
-> 对应原生 Android / iOS SDK 文档 §3.2.5 录音功能，接口语义一致。
->
-> 配置表属性: `isSupportRecording`（见 [3.1.6 设备功能配置表](#316-设备功能配置表)，Dart 侧 `FunctionMenu.isSupportRecording`）；需设备硬件支持 MIC，不支持时不要调用本节接口。
+调用前检查 `menu.isSupportPpgSampleRate`。`sampleRate` 单位为 Hz，范围 0–1000。请选择固件支持的采样率。设置采样率不会启动采集，定时监测间隔另见 §3.2.5.0。
+
+- `Future<void> setPpgSampleRate(int sampleRate)`
+- `Future<int> getPpgSampleRate()`
+
+```dart
+if (menu.isSupportPpgSampleRate) {
+  await ring.setPpgSampleRate(100);
+  debugPrint((await ring.getPpgSampleRate()).toString());
+}
+```
+
+#### 3.2.6 AI录音
+
+> 仅在设备配有麦克风且 `menu.isSupportRecording` 为 `true` 时调用录音接口。
 
 ##### 3.2.6.1 开始/停止录音
 
@@ -1333,7 +1541,8 @@ final reports = await ring.getWorkoutReports();
 调用示例:
 
 ```dart
-final status = await ring.recordControl(true); // 0x01 = 已开始录音
+final status = await ring.recordControl(true);
+debugPrint(status == 0x01 ? '录音中' : '空闲');
 ```
 
 ##### 3.2.6.2 查询录音状态
@@ -1350,8 +1559,8 @@ final status = await ring.recordControl(true); // 0x01 = 已开始录音
 | ---------------- | ---- | ---- | ---------------------------------- |
 | status           | int  |      | 0x01: 录音中; 0x00: 空闲;         |
 | recording        | bool |      | 是否录音中                         |
-| startTime        | int  |      | 本次录音开始时间戳, 单位秒(s), 仅录音中返回; |
-| duration         | int  |      | 已录音时长, 单位秒(s), 仅录音中返回; |
+| startTime        | int  |      | 本次录音开始时间戳, 单位秒(s), 仅在录音时有效。 |
+| duration         | int  |      | 已录音时长, 单位秒(s), 仅在录音时有效。 |
 | totalCapacity    | int  |      | 录音区总容量, 单位字节(B);         |
 | remainingCapacity| int  |      | 录音区剩余容量, 单位字节(B);       |
 
@@ -1371,7 +1580,7 @@ if (status.recording) {
 
 ##### 3.2.6.3 获取录音文件列表
 
-> 获取设备上全部录音文件的元信息; 原生 SDK 自动拼接分页数据, 一次性返回完整列表.
+> 调用 `getRecordFileList()` 一次即可获取设备上全部录音文件的信息。
 
 方法说明:
 
@@ -1384,7 +1593,7 @@ if (status.recording) {
 | fileId             | int  |      | 文件ID, 下载(3.2.6.4)/删除(3.2.6.6)时使用;    |
 | fileSize           | int  |      | 文件大小, 单位字节(B);                         |
 | duration           | int  |      | 录音时长, 单位秒(s);                           |
-| timestamp          | int  |      | 录音时间, Unix秒时间戳, SDK已完成转换;         |
+| timestamp | int | | 录音时间，Unix 时间戳，单位为秒 |
 
 调用示例:
 
@@ -1397,8 +1606,7 @@ for (final f in files) {
 
 ##### 3.2.6.4 下载录音文件
 
-> 按文件ID下载单个录音文件内容; 传输为顺序传输, **暂不支持断点续传, 失败需重新下载整个文件**;
-> 下载完成后自动转换为标准 Ogg Opus(.opus) 文件并保存到本地, 返回文件绝对路径.
+> 按文件 ID 逐个下载录音。下载成功后可获取本地 Ogg Opus（`.opus`）文件的绝对路径。下载失败时需从头重试。
 
 方法说明:
 
@@ -1436,10 +1644,15 @@ final sub = ring.onRecordTransfer.listen((e) {
   debugPrint('下载 ${e.fileId}: ${(e.progress * 100).toStringAsFixed(0)}%');
   if (e.errorCode != null) debugPrint('下载失败: ${e.errorCode}');
 });
-final path = await ring.transferRecordFile(fileId); // 完成时返回 .opus 路径
+try {
+  final path = await ring.transferRecordFile(fileId);
+  debugPrint(path);
+} finally {
+  await sub.cancel();
+}
 ```
 
-本地保存说明: 文件自动保存到 App 专属 Recording 目录（Android: `getExternalFilesDir(DOWNLOADS)/Recording`；iOS: `Documents/Recording`），命名 `{fileId}_{duration}_{downloadAt}.opus`。
+使用返回的路径打开录音文件。需要查看所有已下载的录音时，调用 `getLocalRecordFileList()`。
 
 ##### 3.2.6.5 获取本地录音文件列表
 
@@ -1464,6 +1677,9 @@ final path = await ring.transferRecordFile(fileId); // 完成时返回 .opus 路
 
 ```dart
 final local = await ring.getLocalRecordFileList();
+for (final file in local) {
+  debugPrint(file.name);
+}
 ```
 
 ##### 3.2.6.6 删除录音文件
@@ -1494,6 +1710,7 @@ final local = await ring.getLocalRecordFileList();
 ```dart
 // 在 UI 中获得用户确认后调用
 final result = await ring.deleteRecordFile(fileId); // 0x00 成功
+debugPrint(result.toString());
 ```
 
 ##### 3.2.6.7 格式化录音区
@@ -1511,6 +1728,7 @@ final result = await ring.deleteRecordFile(fileId); // 0x00 成功
 ```dart
 // UI 二次确认后调用
 final result = await ring.formatRecordStorage();
+debugPrint(result.toString());
 ```
 
 ##### 3.2.6.8 录音播放与格式转换
@@ -1531,7 +1749,7 @@ final result = await ring.formatRecordStorage();
 
 ### 4.1 错误处理
 
-所有请求-响应方法失败时抛出 `RwfitException`：
+指令失败时，捕获 `RwfitException` 并读取 `code` 和 `message`。参数无效时，还需处理 `ArgumentError` 或其子类 `RangeError`。
 
 ```dart
 try {
@@ -1541,20 +1759,20 @@ try {
 }
 ```
 
-调用成功时正常返回；调用失败时抛出 `RwfitException`。
+测量启动后还需检查结束事件的 `isSuccess` 和 `errorCode`，见 §3.2.2.0 和 §3.2.2.1。
 
 ### 4.2 关键约束
 
 | 约束 | 说明 |
 |------|------|
 | **就绪信号** | 连接成功后**必须等 `onFunctionMenu`** 才可发指令；`connected` 早于就绪 |
-| **实时测量互斥** | 同一时间只能开一种，切换前先 `stopRealtimeMeasure(...)` |
+| **实时测量互斥** | 切换前先等待本轮结束，或用 `stopRealtimeMeasure(...)` 停止单项检测、`controlCompositeMeasurement(0)` 停止综合检测 |
 | **闹钟全量下发** | 改一条也要 `getAlarm → copyWith → setAlarm` 整批回发 |
-| **能力门控在 App 侧** | 读 `FunctionMenu.raw` 做按钮灰显/隐藏，插件不替你判断 |
+| **功能检查** | 根据 `onFunctionMenu` 返回的功能属性，隐藏或禁用不支持的操作 |
 | **Android 12+ 权限** | `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` 运行时动态申请 |
 | **iOS 设备标识** | 优先用 `uuid` 关联（非 MAC），重连需先 `iosSetBindedStatus(true)` |
 | **Stream 订阅清理** | 页面 `dispose` 时取消所有 Stream 订阅，避免事件叠加 |
-| **平台独占方法** | 不适用平台通常 no-op；返回未报错不代表功能已执行，业务层应按平台区分 |
+| **平台专用方法** | 先检查当前平台，仅在支持的平台上调用 |
 
 ### 4.3 重连与设备持久化
 
@@ -1562,8 +1780,8 @@ try {
 
 1. 连接就绪(`onFunctionMenu`)时：保存设备 `{name, mac, uuid}` 到本地存储 + `iosSetBindedStatus(true)`
 2. 下次启动：读取已保存设备，调 `reconnect(savedDevice)` 重连
-3. 换设备：进扫描页前 `iosSetBindedStatus(false)` + 清除本地保存
-4. 断开连接：只调 `disconnect()`，不清除保存（仍可重连）
+3. 更换设备时，先调用 `await ring.unbind()`。成功后清除本地保存的设备、功能表和上次同步时间，再开始扫描。失败时保留原绑定。
+4. 临时断开时，只调用 `await ring.disconnect()`，保留绑定信息以便重连。
 
 ```dart
 import 'dart:io';
@@ -1594,23 +1812,31 @@ Future<void> connectAndRead() async {
   final scanSub = ring.onScanResult.listen((device) {
     if (!firstDevice.isCompleted) firstDevice.complete(device);
   });
-  await ring.startScan();
-  final device = await firstDevice.future.timeout(const Duration(seconds: 15));
-  await ring.stopScan();
-  await scanSub.cancel();
+  final BleDevice device;
+  try {
+    await ring.startScan();
+    device = await firstDevice.future.timeout(const Duration(seconds: 15));
+  } finally {
+    await scanSub.cancel();
+    await ring.stopScan();
+  }
 
-  // 必须先订阅就绪事件，再发起连接。
   final ready = Completer<FunctionMenu>();
   final readySub = ring.onFunctionMenu.listen((menu) {
     if (!ready.isCompleted) ready.complete(menu);
   });
-  await ring.connect(device);
-  final menu = await ready.future.timeout(const Duration(seconds: 15));
-  print('设备已就绪: ${menu.name}');
+  final FunctionMenu menu;
+  try {
+    await ring.connect(device);
+    menu = await ready.future.timeout(const Duration(seconds: 15));
+  } finally {
+    await readySub.cancel();
+  }
 
   final power = await ring.getPower();
   print('电量: $power%');
 
+  if (menu.raw['isHr'] != true) return;
   // 全天心率仅支持 30 或 60 分钟，时间段固定为全天。
   final hr = await ring.getTimedHeartRate();
   await ring.setTimedHeartRate(hr.copyWith(isOpen: true, duration: 30));
@@ -1618,22 +1844,31 @@ Future<void> connectAndRead() async {
   final realtimeSub = ring.onRealtimeData.listen((d) {
     if (d.type == HealthType.hr) print('心率: ${d.value}');
   });
-  final completeSub = ring.onRealtimeMeasureComplete.listen((_) {
-    print('测量完成');
+  final done = Completer<RealtimeMeasureResult>();
+  final completeSub = ring.onRealtimeMeasureComplete.listen((result) {
+    if (!done.isCompleted) done.complete(result);
   });
-  await ring.startRealtimeMeasure(RealtimeMetric.hr);
-
-  // 页面退出或测量完成时释放资源。
-  await ring.stopRealtimeMeasure(RealtimeMetric.hr);
-  await realtimeSub.cancel();
-  await completeSub.cancel();
-  await readySub.cancel();
+  try {
+    await ring.startRealtimeMeasure(RealtimeMetric.hr);
+    final result = await done.future;
+    if (!result.isSuccess) print('errorCode=${result.errorCode}');
+  } finally {
+    await realtimeSub.cancel();
+    await completeSub.cancel();
+  }
 }
 ```
 
 ---
 
 ## Flutter 插件修订记录
+
+**v0.1.0_20261212** (2026.12.14)
+
+- Android 和 iOS SDK 升级至 `261212`
+- 新增自定义震动、计数识别、字符显示、实时综合检测等功能，相关功能属性见 [3.1.6 设备功能配置表](#316-设备功能配置表)
+- 扫描结果和设备信息补充设备属性，睡眠记录增加夜睡和小睡分类
+- 修正 Android 实时运动数据和运动报告中的热量值
 
 **v0.0.10_20261012** (2026.10.12)
 
@@ -1657,7 +1892,7 @@ Future<void> connectAndRead() async {
 
 **v0.0.7_20260902** (2026.09.02)
 
-- iOS SDK 更新为同时包含真机和模拟器切片的 XCFramework，支持 iOS 模拟器构建和运行
+- 支持在 iOS 模拟器上构建和运行
 
 **v0.0.5_20260815** (2026.08.15)
 

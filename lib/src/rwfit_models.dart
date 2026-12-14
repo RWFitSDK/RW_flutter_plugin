@@ -14,18 +14,27 @@ class BleDevice {
     required this.name,
     required this.mac,
     required this.rssi,
+    this.deviceForm = -1,
+    this.deviceBodyColor = -1,
+    this.deviceSize = -1,
     this.uuid,
   });
 
   final String name;
   final String mac;
   final int rssi;
+  final int deviceForm;
+  final int deviceBodyColor;
+  final int deviceSize;
   final String? uuid;
 
   factory BleDevice.fromMap(Map<dynamic, dynamic> m) => BleDevice(
     name: (m['name'] ?? '') as String,
     mac: (m['mac'] ?? '') as String,
     rssi: (m['rssi'] as num?)?.toInt() ?? 0,
+    deviceForm: (m['deviceForm'] as num?)?.toInt() ?? -1,
+    deviceBodyColor: (m['deviceBodyColor'] as num?)?.toInt() ?? -1,
+    deviceSize: (m['deviceSize'] as num?)?.toInt() ?? -1,
     uuid: m['uuid'] as String?,
   );
 
@@ -33,6 +42,9 @@ class BleDevice {
     'name': name,
     'mac': mac,
     'rssi': rssi,
+    'deviceForm': deviceForm,
+    'deviceBodyColor': deviceBodyColor,
+    'deviceSize': deviceSize,
     if (uuid != null) 'uuid': uuid,
   };
 }
@@ -89,8 +101,22 @@ class FunctionMenu {
   );
 
   bool get supportsWorkout => raw['isSupportWorkout'] == true;
+  bool get isSupportCountControl => raw['isSupportCountControl'] == true;
+  bool get isSupportPpgSampleRate => raw['isSupportPpgSampleRate'] == true;
+  bool get isSupportCustomerModel => raw['isSupportCustomerModel'] == true;
+  bool get isSupportDeviceSize => raw['isSupportDeviceSize'] == true;
+  bool get isSupportDeviceBodyColor => raw['isSupportDeviceBodyColor'] == true;
+  bool get isSupportVibrationSwitch => raw['isSupportVibrationSwitch'] == true;
+  bool get isSupportVibrationDuration =>
+      raw['isSupportVibrationDuration'] == true;
+  bool get isSupportCustomTextDisplay =>
+      raw['isSupportCustomTextDisplay'] == true;
+  bool get isSupportCompositeMeasurement =>
+      raw['isSupportCompositeMeasurement'] == true;
   bool get isSupportRecording => raw['isSupportRecording'] == true;
   bool get isSupportSedentary => raw['isSupportSedentary'] == true;
+  bool get isSupportVibrationControl =>
+      raw['isSupportVibrationControl'] == true;
   bool get isSupportCustomNumberDisplay =>
       raw['isSupportCustomNumberDisplay'] == true;
   bool get isDrink => raw['isDrink'] == true;
@@ -118,21 +144,20 @@ class WorkoutState {
   };
 }
 
-/// 单次实时测量结束结果。
+/// 单项或综合测量的本次结束结果，无法据此判断设备当前的佩戴状态。
 ///
-/// Android 端携带 [isSuccess] 与 [errorCode]：失败或 70 秒超时时 `isSuccess=false`
-/// （超时 `errorCode=6`）。iOS 端完成通知不区分成功失败，字段缺省按成功处理。
+/// 两端都返回 [isSuccess] 和 [errorCode]，旧版无错误码时按 0 处理。
 class RealtimeMeasureResult {
   const RealtimeMeasureResult({required this.isSuccess, this.errorCode = 0});
 
   final bool isSuccess;
 
-  /// SDK 错误码；[isSuccess] 为 true 时无意义（保持 0）。
+  /// 本次测量失败时的 SDK 错误码。9 表示 SDK 报告本次检测因未佩戴而结束。
   final int errorCode;
 
   factory RealtimeMeasureResult.fromMap(Map<dynamic, dynamic> m) =>
       RealtimeMeasureResult(
-        isSuccess: m['isSuccess'] == null ? true : m['isSuccess'] == true,
+        isSuccess: m['isSuccess'] as bool? ?? (m['errorCode'] ?? 0) == 0,
         errorCode: (m['errorCode'] as num?)?.toInt() ?? 0,
       );
 }
@@ -208,6 +233,7 @@ class WorkoutRealtimeData {
 }
 
 /// 同步结果。`data` 为动态明细（不逐字段建模），原样给 App。
+/// 睡眠记录的 `sleepCategory` 表示夜睡（0）或小睡（1），与分段的 `sleepType` 独立。
 class SyncResult {
   const SyncResult({required this.type, required this.data});
 
@@ -587,16 +613,28 @@ class FirmwareInfo {
     required this.deviceClazz,
     required this.deviceNo,
     required this.uiVersion,
+    this.customerModel = '',
+    this.deviceForm = -1,
+    this.deviceBodyColor = -1,
+    this.deviceSize = -1,
   });
 
   final String deviceClazz; // 设备型号
   final String deviceNo; // 固件版本
   final String uiVersion; // UI 版本
+  final String customerModel;
+  final int deviceForm;
+  final int deviceBodyColor;
+  final int deviceSize;
 
   factory FirmwareInfo.fromMap(Map<dynamic, dynamic> m) => FirmwareInfo(
     deviceClazz: (m['deviceClazz'] ?? '') as String,
     deviceNo: (m['deviceNo'] ?? '') as String,
     uiVersion: (m['uiVersion'] ?? '') as String,
+    customerModel: (m['customerModel'] ?? '') as String,
+    deviceForm: (m['deviceForm'] as num?)?.toInt() ?? -1,
+    deviceBodyColor: (m['deviceBodyColor'] as num?)?.toInt() ?? -1,
+    deviceSize: (m['deviceSize'] as num?)?.toInt() ?? -1,
   );
 }
 

@@ -40,6 +40,7 @@
 #import <DHBleSDK/DHDailyBloodSugarModel.h>
 #import <DHBleSDK/DHDailyTempModel.h>
 #import <DHBleSDK/DHDailyMuslimCountModel.h>
+#import <DHBleSDK/DHActigraphySyncModel.h>
 #import <DHBleSDK/DHVibrationLevelModel.h>
 #import <DHBleSDK/DHAncsSetModel.h>
 #import <DHBleSDK/DHSportControlModel.h>
@@ -50,6 +51,16 @@
 
 
 NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, DHRecordDownloadStatus) {
+    DHRecordDownloadCompleted, DHRecordDownloadCancelled, DHRecordDownloadFailed
+};
+typedef NS_ENUM(NSInteger, DHRecordDownloadError) {
+    DHRecordCountChanged = -8101, DHRecordInvalidLocalFile = -8102, DHRecordCRCMismatch = -8103
+};
+typedef void (^DHRecordProgress)(NSDictionary *fileInfo, UInt64 receivedBytes);
+typedef void (^DHRecordFileReady)(NSDictionary *fileInfo, NSURL *localFile);
+typedef void (^DHRecordFinished)(DHRecordDownloadStatus status, int code, NSDictionary * _Nullable failedFileInfo);
 
 @interface DHBleCommand : NSObject
 
@@ -270,9 +281,35 @@ NS_ASSUME_NONNULL_BEGIN
 /// @param block 回调, code=0成功
 + (void)recordControl:(BOOL)start block:(void(^)(int code, id data))block;
 
+/// 实时录音控制(协议3.1 v1.29), 需 isSupportRecording
+/// @param start YES:开始实时录音 NO:停止
+/// @param block 回调仅返回本次控制结果, data为NSNumber(操作后录音状态: 1录音中 0空闲); 音频不经此回调,
+///              通过 BluetoothNotificationProtocolPush 的 DHDevicePushTypeRecordRealtimeData 接收(sequence+audioData)
++ (void)recordRealtimeControl:(BOOL)start block:(void(^)(int code, id data))block;
+
 /// 查询录音状态
-/// @param block 回调, data为NSDictionary, 包含status/isRecording/startTime/duration/totalCapacity/remainingCapacity, startTime为Unix时间戳, duration单位秒
+/// @param block 回调, data为NSDictionary, 包含status/isRecording/startTime/duration/totalCapacity/remainingCapacity/realtime, startTime为Unix时间戳, duration单位秒, realtime为是否实时录音(旧固件未提供时为NO)
+/// 新固件的状态查询和推送另带 fileCount；旧固件无此字段。
 + (void)getRecordStatus:(void(^)(int code, id data))block;
+/// 首文件查询：fileCount，非空时另含 firstFile(fileId/fileSize/duration/timestamp) 和 fileCrc16。
++ (void)getRecordFirstFileInfo:(void(^)(int code, id _Nullable data))block;
+/// 顺序下载所有录音。directory 为本地目录 URL，不存在时创建；同一时间只允许一轮。
+/// progress 在每个文件开始及进度变化时返回首文件查询的同格式信息、已收字节（含续传部分）。
+/// 校验并保存 <文件ID>_<字节数>_<四位十六进制CRC16>.bin 后先回调 fileReady，再删除设备首文件。
+/// 本地 .bin 保留；删除失败不算整轮成功。finished 在主线程仅调用一次；重复启动返回 Failed / SendState_DuplicateSend。
++ (void)downloadAllRecordFiles:(NSURL *)directory progress:(DHRecordProgress)progress
+                    fileReady:(DHRecordFileReady)fileReady finished:(DHRecordFinished)finished;
+/// 取消本轮并保留 .part 和已保存文件，finished 返回 Cancelled。已发出的设备删除指令不能撤回。
++ (void)cancelRecordDownload;
+
+/// 计数识别开关(协议2.3.5), 切换不清零累计计数, 需 isSupportCountControl
+/// @param armed YES:开启(Arm) NO:关闭(Disarm)
+/// @param block 回调, code=0成功; 状态变化经 DHDevicePushTypeCountControl 推送(NSNumber BOOL)
++ (void)setCountControl:(BOOL)armed block:(void(^)(int code, id data))block;
+
+/// 查询计数识别状态(协议2.3.5)
+/// @param block 回调, data为NSNumber(BOOL), YES=Arm NO=Disarm; 与设置操作需等待上一次回调后再调用
++ (void)getCountControl:(void(^)(int code, id data))block;
 
 /// 查询录音文件列表
 /// @param block 同步完成回调, data为NSArray<NSDictionary>, 每项含fileId/fileSize/duration/timestamp
@@ -291,9 +328,11 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)transferRecordFile:(UInt32)fileId block:(void(^)(int code, id data))block progressBlock:(void(^)(int code, CGFloat progress, id data))progressBlock;
 
 /// 删除指定录音文件
-/// @param fileId 文件ID
+/// @param fileId 文件ID（1～0xFFFFFFFF）；越界不发送。
 /// @param block 回调, code=0成功
-+ (void)deleteRecordFile:(UInt32)fileId block:(void(^)(int code, id data))block;
++ (void)deleteRecordFile:(UInt64)fileId block:(void(^)(int code, id data))block NS_SWIFT_NAME(deleteRecordFile(validating:block:));
+/// 保留原 Swift deleteRecordFile(_:block:) 的 UInt32 入参。
++ (void)deleteRecordFileWithUInt32:(UInt32)fileId block:(void(^)(int code, id data))block NS_SWIFT_NAME(deleteRecordFile(_:block:));
 
 /// 格式化录音区(删除全部录音)
 /// @param block 回调, code=0成功
@@ -303,14 +342,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 控制传感器原始数据输出
 /// @param outputType 1: 开启Sensor输出 2: 关闭Sensor输出
-/// @param sensorType 1: ACC  2: PPG
+/// @param sensorType 传感器位图：1=ACC，2=PPG绿光，4=PPG红光，8=IR；16=RRI，RRI需isSupportSensorRawRRI支持且只能单独采集
 + (void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType
                        block:(void(^)(int code, id data))block;
 
 /// 获取传感器历史原始数据
-/// @param block 同步完成回调, code==0 表示同步完成
-/// @param dataBlock 数据回调, data为NSArray<NSDictionary>，每个元素包含 sensorType, sequence, count + 对应数据数组(ppgData/accData/ppgRedData/irData)
+/// 支持isSupportSensorRawPPGTimestamp时，绿光/红光/IR每组包含timestamp（Unix秒）；旧格式PPG和ACC无此字段。
+/// @param block 同步完成回调；code==0 表示成功。上次同步尚未完成时，重复请求仅通过此回调返回 SendState_DuplicateSend。
+/// @param dataBlock 数据回调, data为NSArray<NSDictionary>，每个元素包含 sensorType, sequence, count + 对应数据数组(ppgData/accData/ppgRedData/irData)。RRI的sensorType=5，另含timestamp(Unix秒)、rriDataList(NSNumber无符号毫秒值，每组1～64项)
 + (void)ringGetHistorySensorRaw:(void(^)(int code, id data))block dataBlock:(void(^)(int code, int progress, id data))dataBlock;
+
+/// 独立同步体动记录，需isSupportActigraphy为YES。
+/// code=0时返回全部记录（无数据为空数组）；非0表示失败，records为nil。
++ (void)syncActigraphy:(void(^)(int code, NSArray<DHActigraphySyncModel *> * _Nullable records))block;
 
 #pragma mark- 工厂测试与校正
 /// 启动工厂测试
@@ -324,6 +368,19 @@ NS_ASSUME_NONNULL_BEGIN
 /// @param type （0.关闭 1.打开）
 /// @param block 回调
 + (void)controlOpen:(NSInteger)type dataType:(NSInteger)dataType block:(void(^)(int code, id data))block;
+
+/// 综合检测, 需 isSupportCompositeMeasurement; 不与单项检测同时使用。
+/// Composite measurement; requires isSupportCompositeMeasurement. Do not run with an individual measurement.
+/// @param type 1开始, 0停止 / 1 start, 0 stop. 停止时通过原检测的 finishedBlock 收尾。
+/// @param startedBlock 设备确认开始 / Start confirmed by the device.
+/// @param dataBlock 每个完整组合包只回调一次数组; 项目字段: dataType(健康检测类型)、timestamp(Unix秒)、value、extraValue(舒张压, 其它为0)。
+/// One array per complete packet: dataType, timestamp (Unix seconds), value, extraValue (diastolic pressure).
+/// @param finishedBlock 整轮结束或失败, code为SendStateCode, 未佩戴为SendState_NotWorn; 回调均在主线程, 结束后自动释放。
+/// Session completion/failure on the main thread; callbacks are released automatically.
++ (void)controlCompositeMeasurement:(NSInteger)type
+                      startedBlock:(void(^)(void))startedBlock
+                         dataBlock:(void(^)(NSArray<NSDictionary *> *results))dataBlock
+                     finishedBlock:(void(^)(int code))finishedBlock;
 
 #pragma mark- 健康数据---同步
 /// 自动同步数据
@@ -433,6 +490,43 @@ NS_ASSUME_NONNULL_BEGIN
 /// 设备显示3秒, 再次调用重新计时。The device displays the number for 3 seconds without saving it.
 /// @param block 操作结果回调 / One-shot operation result callback.
 + (void)showCustomNumber:(NSInteger)number block:(void(^)(int code, id data))block;
+
+/// 字符显示与时长设置, 需 isSupportCustomTextDisplay / Custom text display and duration.
+/// @param text 最多5个英文字母或数字, 超出截取前5个 / Up to five English letters or digits; longer text is truncated.
+/// @param durationSeconds 时长(秒), 自动限制为1..255 / Duration in seconds, clamped to 1..255.
+/// @param block 设备接受指令后返回, 不等待显示结束 / Returns when accepted, without waiting for display completion.
++ (void)showCustomText:(NSString *)text durationSeconds:(NSInteger)durationSeconds block:(void(^)(int code, id data))block;
+
+#pragma mark- PPG采样率与客户型号
+
+/// 设置PPG采样率，单位Hz。需 isSupportPpgSampleRate。
+/// Set PPG sample rate in Hz. Requires isSupportPpgSampleRate.
++ (void)setPpgSampleRate:(NSInteger)sampleRate block:(void(^)(int code, id data))block;
+/// 获取PPG采样率，成功时data为NSNumber(Hz)。Get PPG sample rate; data is NSNumber (Hz) on success.
++ (void)getPpgSampleRate:(void(^)(int code, id data))block;
+/// 设置客户型号，最多8个字符，仅支持英文字母和数字。需 isSupportCustomerModel。
+/// Set customer model, up to 8 characters; English letters and digits only. Requires isSupportCustomerModel.
++ (void)setCustomerModel:(NSString *)model block:(void(^)(int code, id data))block;
+/// 获取客户型号，成功时data为NSString。Get customer model; data is NSString on success.
++ (void)getCustomerModel:(void(^)(int code, id data))block;
+
+/// 设置设备外观颜色：0未设置、1黑色、2粉色、3红色、4银色、5金色。需 isSupportDeviceBodyColor。
+/// Set device body color: 0 not set, 1 black, 2 pink, 3 red, 4 silver, 5 gold.
++ (void)setDeviceBodyColor:(NSInteger)color block:(void(^)(int code, id data))block;
+/// 获取设备外观颜色；成功时 data 为 NSNumber。Get device body color as NSNumber.
++ (void)getDeviceBodyColor:(void(^)(int code, id data))block;
+/// 设置设备尺寸号，0表示未设置。需 isSupportDeviceSize。Set device size; 0 means not set.
++ (void)setDeviceSize:(NSInteger)size block:(void(^)(int code, id data))block;
+/// 获取设备尺寸，成功时data为NSNumber尺寸号。Get device size as NSNumber.
++ (void)getDeviceSize:(void(^)(int code, id data))block;
+/// 设置震动总开关。需 isSupportVibrationSwitch。Set the master vibration switch.
++ (void)setVibrationSwitch:(BOOL)enabled block:(void(^)(int code, id data))block;
+/// 获取震动总开关；成功时 data 为 NSNumber(BOOL)。Get the vibration switch as NSNumber(BOOL).
++ (void)getVibrationSwitch:(void(^)(int code, id data))block;
+/// 设置单次震动时长（100～1000 ms）。需 isSupportVibrationDuration。Set a single vibration's duration in milliseconds.
++ (void)setVibrationDuration:(NSInteger)durationMs block:(void(^)(int code, id _Nullable data))block;
+/// 获取单次震动时长。成功时 data 为 NSNumber（毫秒）。Get the duration in milliseconds as an NSNumber.
++ (void)getVibrationDuration:(void(^)(int code, id _Nullable data))block;
 
 #pragma mark- Muslim时间显示模式
 

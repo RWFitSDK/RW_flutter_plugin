@@ -91,6 +91,79 @@ class RwfitBle {
   Future<void> showCustomNumber(int number) =>
       callAsync('showCustomNumber', {'number': number.clamp(0, 9999)});
 
+  /// 控制计数识别，不清零累计计数。
+  Future<void> setCountControl(bool armed) =>
+      callAsync('setCountControl', {'armed': armed});
+  Future<bool> getCountControl() async =>
+      (await callAsync('getCountControl'))['armed'] as bool;
+
+  /// 设备主动推送的计数识别开关状态，不含计数值。
+  Stream<bool> get onCountControl =>
+      onEvent(RwfitEvents.countControl).map((event) => event['armed'] as bool);
+
+  /// 采样率单位为 Hz，可用值取决于固件。
+  Future<void> setPpgSampleRate(int sampleRate) {
+    RangeError.checkValueInInterval(sampleRate, 0, 1000, 'sampleRate');
+    return callAsync('setPpgSampleRate', {'sampleRate': sampleRate});
+  }
+
+  Future<int> getPpgSampleRate() async =>
+      (await callAsync('getPpgSampleRate'))['sampleRate'] as int;
+
+  /// 客户型号仅用于业务区分，OTA 仍按 [FirmwareInfo.deviceClazz] 匹配。
+  Future<void> setCustomerModel(String model) {
+    if (!RegExp(r'^[a-zA-Z0-9]{1,8}$').hasMatch(model)) {
+      throw ArgumentError.value(model, 'model', '需填写 1–8 个英文字母或数字');
+    }
+    return callAsync('setCustomerModel', {'model': model});
+  }
+
+  Future<String> getCustomerModel() async =>
+      (await callAsync('getCustomerModel'))['model'] as String;
+
+  /// 显示前 5 个英文字母或数字，持续 1–255 秒。设备确认后返回。
+  Future<void> showCustomText(String text, int durationSeconds) {
+    if (!RegExp(r'^[a-zA-Z0-9]+$').hasMatch(text)) {
+      throw ArgumentError.value(text, 'text', '需填写英文字母或数字');
+    }
+    return callAsync('showCustomText', {
+      'text': text.length > 5 ? text.substring(0, 5) : text,
+      'durationSeconds': durationSeconds.clamp(1, 255),
+    });
+  }
+
+  /// 设备尺寸号，0 表示未设置。
+  Future<void> setDeviceSize(int size) {
+    RangeError.checkValueInInterval(size, 0, 255, 'size');
+    return callAsync('setDeviceSize', {'size': size});
+  }
+
+  Future<int> getDeviceSize() async =>
+      (await callAsync('getDeviceSize'))['size'] as int;
+
+  /// 0 未设置、1 黑、2 粉、3 红、4 银、5 金。
+  Future<void> setDeviceBodyColor(int color) {
+    RangeError.checkValueInInterval(color, 0, 5, 'color');
+    return callAsync('setDeviceBodyColor', {'color': color});
+  }
+
+  Future<int> getDeviceBodyColor() async =>
+      (await callAsync('getDeviceBodyColor'))['color'] as int;
+
+  Future<void> setVibrationSwitch(bool enabled) =>
+      callAsync('setVibrationSwitch', {'enabled': enabled});
+  Future<bool> getVibrationSwitch() async =>
+      (await callAsync('getVibrationSwitch'))['enabled'] as bool;
+
+  /// 单次震动时长（毫秒），与震动间隔、闹钟震动次数独立。
+  Future<void> setVibrationDuration(int durationMs) {
+    RangeError.checkValueInInterval(durationMs, 100, 1000, 'durationMs');
+    return callAsync('setVibrationDuration', {'durationMs': durationMs});
+  }
+
+  Future<int> getVibrationDuration() async =>
+      (await callAsync('getVibrationDuration'))['durationMs'] as int;
+
   Future<void> setUserInfo(UserInfo info) =>
       callAsync('setUserInfo', info.toMap());
 
@@ -163,10 +236,31 @@ class RwfitBle {
 
   /// 当前单次实时测量完成。应在 [startRealtimeMeasure] 前订阅。
   ///
-  /// [RealtimeMeasureResult.isSuccess] 为 false 表示本次测量失败或超时（Android，
-  /// 含 [RealtimeMeasureResult.errorCode]）；iOS 完成通知不区分成功失败，恒为成功。
+  /// 两端均返回本次检测的 [RealtimeMeasureResult.isSuccess] 和 [RealtimeMeasureResult.errorCode]。
   Stream<RealtimeMeasureResult> get onRealtimeMeasureComplete => onEvent(
     RwfitEvents.realtimeMeasureComplete,
+  ).map(RealtimeMeasureResult.fromMap);
+
+  /// 综合检测，1 启动，0 停止。与单项检测互斥。
+  /// 启动前订阅 [onCompositeMeasurementData] 和 [onCompositeMeasurementComplete]。
+  /// 启动等待设备确认，停止等待当前会话结束。
+  Future<void> controlCompositeMeasurement(int type) {
+    RangeError.checkValueInInterval(type, 0, 1, 'type');
+    return callAsync('controlCompositeMeasurement', {'type': type});
+  }
+
+  /// 每个事件保留同一批的全部检测项，收到数据不代表整轮结束。
+  Stream<List<RealtimeData>> get onCompositeMeasurementData =>
+      onEvent(RwfitEvents.compositeMeasurementData).map(
+        (event) => (event['results'] as List)
+            .cast<Map<dynamic, dynamic>>()
+            .map(RealtimeData.fromMap)
+            .toList(growable: false),
+      );
+
+  /// 成功启动后每轮只推送一次结束结果。错误码仅说明本轮检测的失败原因。
+  Stream<RealtimeMeasureResult> get onCompositeMeasurementComplete => onEvent(
+    RwfitEvents.compositeMeasurementComplete,
   ).map(RealtimeMeasureResult.fromMap);
 
   // ==================== 多运动 ====================
@@ -263,6 +357,40 @@ class RwfitBle {
 
   Stream<HealthAlertEvent> get onHealthAlert =>
       onEvent(RwfitEvents.healthAlert).map(HealthAlertEvent.fromMap);
+
+  /// 主动控制震动。需 [FunctionMenu.isSupportVibrationControl]，请等上次调用完成。
+  ///
+  /// [mode] 为 1–15 次或 255（持续或循环）。[strength] 为 1 弱、2 中、3 强，
+  /// 传 0 停止并忽略循环参数。持续震动时保留三个默认值。
+  /// 节奏循环需设 [mode] 为 255，并同时指定 [groupCount]（每组 1–15 次）、
+  /// [frequency]（每秒 1–10 次）和 [pause]（组间停顿 1–255，单位 100 ms）。
+  Future<void> controlVibration({
+    required int mode,
+    required int strength,
+    int groupCount = 0,
+    int frequency = 0,
+    int pause = 0,
+  }) {
+    if (mode != 255) RangeError.checkValueInInterval(mode, 1, 15, 'mode');
+    RangeError.checkValueInInterval(strength, 0, 3, 'strength');
+    if (strength == 0) {
+      groupCount = frequency = pause = 0;
+    } else if (groupCount != 0 || frequency != 0 || pause != 0) {
+      if (mode != 255) {
+        throw ArgumentError.value(mode, 'mode', '节奏循环需要 mode = 255');
+      }
+      RangeError.checkValueInInterval(groupCount, 1, 15, 'groupCount');
+      RangeError.checkValueInInterval(frequency, 1, 10, 'frequency');
+      RangeError.checkValueInInterval(pause, 1, 255, 'pause');
+    }
+    return callAsync('controlVibration', {
+      'mode': mode,
+      'strength': strength,
+      'groupCount': groupCount,
+      'frequency': frequency,
+      'pause': pause,
+    });
+  }
 
   Future<int> getVibrationInterval() async =>
       (await callAsync('getVibrationInterval'))['intervalMs'] as int;

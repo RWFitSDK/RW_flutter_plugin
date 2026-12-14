@@ -69,6 +69,8 @@ class DemoHealthRecord {
       );
     }
     final parts = <String>[
+      if (values['sleepCategory'] == 0) demoTr('夜睡', 'Night sleep'),
+      if (values['sleepCategory'] == 1) demoTr('小睡', 'Nap'),
       demoTr('入睡 $begin · 醒来 $end', 'Asleep $begin · Awake $end'),
       if ((totals[2] ?? 0) > 0)
         demoTr('深睡 ${totals[2]} 分', 'Deep ${totals[2]} min'),
@@ -155,6 +157,8 @@ class DemoHealthStore {
             measuredAtSec: endTime,
             values: {
               'durationMinutes': _integer(day['duration']),
+              if (day['sleepCategory'] != null)
+                'sleepCategory': _integer(day['sleepCategory']),
               'beginTime': _integer(day['beginTime']),
               'endTime': _integer(day['endTime']),
               'segments': [

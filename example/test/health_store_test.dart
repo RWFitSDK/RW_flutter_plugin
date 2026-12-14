@@ -107,6 +107,22 @@ void main() {
     );
   });
 
+  test('keeps night sleep and naps on the same day distinct', () {
+    final sync = SyncResult.fromMap({
+      'type': 'sleep',
+      'data': [
+        {'time': 100, 'endTime': 200, 'sleepCategory': 0},
+        {'time': 100, 'endTime': 300, 'sleepCategory': 1},
+      ],
+    });
+    final records = DemoHealthStore.parseSyncResult(sync);
+    expect(records.map((r) => r.values['sleepCategory']), [0, 1]);
+    expect(records.first.summary, contains('夜睡'));
+    expect(records.last.summary, contains('小睡'));
+    setDemoLanguage(DemoLanguage.en);
+    expect(records.last.summary, contains('Nap'));
+  });
+
   test('keeps structured sleep segments for localized history details', () {
     final records = DemoHealthStore.parseSyncResult(
       const SyncResult(

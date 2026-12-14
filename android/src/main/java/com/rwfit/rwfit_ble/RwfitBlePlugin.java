@@ -66,7 +66,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
         EventChannel.StreamHandler, ActivityAware {
 
     private static final String TAG = "RwfitBlePlugin";
-    private static final String PLUGIN_VERSION = "0.0.10";
+    private static final String PLUGIN_VERSION = "0.1.0";
     // BLE_KEY_IDENTITY（混淆 AAR 不对外暴露 BleKey）。
     private static final int UNBIND_COMMAND_ID = 0x0301;
 
@@ -88,6 +88,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
     private volatile boolean measureSessionStarting = false;
     private volatile boolean measureSessionActive = false;
     private final List<Reply> pendingStopReplies = new ArrayList<>();
+    private CompositeSession compositeSession;
 
     // 长期订阅引用（切换/重设时先 dispose 旧的，避免事件叠加）
     private SportDataPushCallback workoutRealtimeCallback;
@@ -215,12 +216,101 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                     break;
                 }
                 case "disconnect":
+                    endCompositeOnDisconnect();
                     cb().clearConnectedMac();
                     DHBleSdk.INSTANCE.disconnect();
                     result.success(success());
                     break;
                 case "iOSSetBindedStatus": // Android 无副作用
                     result.success(success());
+                    break;
+                case "setCountControl":
+                    DHBleSdk.INSTANCE.setCountControl(b(call, "armed"), commandCallback(result, call.method));
+                    break;
+                case "getCountControl":
+                    DHBleSdk.INSTANCE.getCountControl(new CountControlCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getCountControl failed"); }
+                        @Override public void onResult(Boolean value) {
+                            replyValue(result, "armed", value);
+                        }
+                    });
+                    break;
+                case "setPpgSampleRate":
+                    DHBleSdk.INSTANCE.setPpgSampleRate(i(call, "sampleRate"), commandCallback(result, call.method));
+                    break;
+                case "getPpgSampleRate":
+                    DHBleSdk.INSTANCE.getPpgSampleRate(new PpgSampleRateCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getPpgSampleRate failed"); }
+                        @Override public void onResult(Integer value) {
+                            replyValue(result, "sampleRate", value);
+                        }
+                    });
+                    break;
+                case "setCustomerModel":
+                    DHBleSdk.INSTANCE.setCustomerModel(s(call, "model"), commandCallback(result, call.method));
+                    break;
+                case "getCustomerModel":
+                    DHBleSdk.INSTANCE.getCustomerModel(new CustomerModelCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getCustomerModel failed"); }
+                        @Override public void onResult(String value) {
+                            replyValue(result, "model", value);
+                        }
+                    });
+                    break;
+                case "setDeviceSize":
+                    DHBleSdk.INSTANCE.setDeviceSize(i(call, "size"), commandCallback(result, call.method));
+                    break;
+                case "getDeviceSize":
+                    DHBleSdk.INSTANCE.getDeviceSize(new DeviceSizeCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getDeviceSize failed"); }
+                        @Override public void onResult(Integer value) {
+                            replyValue(result, "size", value);
+                        }
+                    });
+                    break;
+                case "setDeviceBodyColor":
+                    DHBleSdk.INSTANCE.setDeviceBodyColor(i(call, "color"), commandCallback(result, call.method));
+                    break;
+                case "getDeviceBodyColor":
+                    DHBleSdk.INSTANCE.getDeviceBodyColor(new DeviceBodyColorCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getDeviceBodyColor failed"); }
+                        @Override public void onResult(Integer value) {
+                            replyValue(result, "color", value);
+                        }
+                    });
+                    break;
+                case "setVibrationSwitch":
+                    DHBleSdk.INSTANCE.setVibrationSwitch(b(call, "enabled"), commandCallback(result, call.method));
+                    break;
+                case "getVibrationSwitch":
+                    DHBleSdk.INSTANCE.getVibrationSwitch(new VibrationSwitchCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getVibrationSwitch failed"); }
+                        @Override public void onResult(Boolean value) {
+                            replyValue(result, "enabled", value);
+                        }
+                    });
+                    break;
+                case "setVibrationDuration":
+                    DHBleSdk.INSTANCE.setVibrationDuration(i(call, "durationMs"), commandCallback(result, call.method));
+                    break;
+                case "getVibrationDuration":
+                    DHBleSdk.INSTANCE.getVibrationDuration(new VibrationDurationCallback() {
+                        @Override public void onSuccess() {}
+                        @Override public void onFail(int code) { result.error(code, "getVibrationDuration failed"); }
+                        @Override public void onResult(Integer value) {
+                            replyValue(result, "durationMs", value);
+                        }
+                    });
+                    break;
+                case "showCustomText":
+                    DHBleSdk.INSTANCE.showCustomText(s(call, "text"), i(call, "durationSeconds"),
+                            commandCallback(result, call.method));
                     break;
                 case "showCustomNumber": {
                     DHBleSdk.INSTANCE.showCustomNumber(i(call, "number"), new CustomStatusCallback() {
@@ -246,6 +336,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                 case "getPower": getPower(result); break;
                 case "getFirmwareVersion": getFirmwareVersion(result); break;
                 case "controlHealthData": controlHealthData(call, result); break;
+                case "controlCompositeMeasurement": controlCompositeMeasurement(i(call, "type"), result); break;
                 case "controlFindDevice": controlFindDevice(result); break;
                 case "controlTakePhoto": controlTakePhoto(call, result); break;
                 case "controlPhone": controlPhone(call, result); break;
@@ -337,6 +428,17 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                 case "getRingWearDir": getRingWearDir(result); break;
                 case "setRingWearHand": setRingWearHand(call, result); break;
                 // ---- 振动 ----
+                case "controlVibration": {
+                    DHBleSdk.INSTANCE.controlVibration(
+                            i(call, "mode"), i(call, "strength"), i(call, "groupCount"),
+                            i(call, "frequency"), i(call, "pause"), new CustomStatusCallback() {
+                                @Override public void onSuccess() { result.success(success()); }
+                                @Override public void onFail(int errorCode) {
+                                    result.error(errorCode, "controlVibration failed");
+                                }
+                            });
+                    break;
+                }
                 case "getVibrationCount": getVibrationCount(result); break;
                 case "setVibrationCount": setVibrationCount(call, result); break;
                 case "getAlarmVibrationDuration": getAlarmVibrationDuration(result); break;
@@ -434,6 +536,23 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
         DHBleSdk.INSTANCE.getPowerJL();
     }
 
+    private static CustomStatusCallback commandCallback(Reply result, String method) {
+        return new CustomStatusCallback() {
+            @Override public void onSuccess() { result.success(success()); }
+            @Override public void onFail(int code) { result.error(code, method + " failed"); }
+        };
+    }
+
+    private static void replyValue(Reply result, String key, Object value) {
+        if (value == null) {
+            result.error(-1, "missing " + key);
+            return;
+        }
+        Map<String, Object> response = success();
+        response.put(key, value);
+        result.success(response);
+    }
+
     private void getFirmwareVersion(final Reply result) {
         DHBleSdk.INSTANCE.subscribeData(new FirmwareCallback() {
             @Override public void onSuccess() {}
@@ -445,6 +564,10 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                 if (data != null) {
                     Map<String, Object> r = success();
                     r.put("deviceClazz", data.getDeviceClazz() != null ? data.getDeviceClazz() : "");
+                    r.put("customerModel", data.getCustomerModel() != null ? data.getCustomerModel() : "");
+                    r.put("deviceForm", data.getDeviceForm());
+                    r.put("deviceBodyColor", data.getDeviceBodyColor());
+                    r.put("deviceSize", data.getDeviceSize());
                     r.put("deviceNo", data.getDeviceNo() != null ? data.getDeviceNo() : "");
                     r.put("uiVersion", data.getUiVersion() != null ? data.getUiVersion() : "");
                     result.success(r);
@@ -532,8 +655,8 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                     event.put("duration", asInt(data.gettActivityTime()));
                     event.put("steps", asInt(data.gettActivitySteps()));
                     event.put("distance", asInt(data.gettActivityDistance()));
-                    // 当前 Android AAR 未除协议的 10 倍缩放，先在桥接层与 iOS 对齐。
-                    event.put("calorie", asInt(data.gettActivityCalorie()) / 10);
+                    // 261212 的实时数据和运动报告均已由 SDK 换算为 cal。
+                    event.put("calorie", asInt(data.gettActivityCalorie()));
                     event.put("heartRate", asInt(data.gettActivityHr()));
                     // Android SportDataPushCallback 对应 iOS 的 BLE_KEY_APP_WORKOUT_DATA。
                     event.put("dataType", 0x0223);
@@ -603,8 +726,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
         report.put("duration", item.getExerciseTime());
         report.put("step", item.getStep());
         report.put("distance", item.getDistance());
-        // 当前 Android AAR 保留协议原始 10 倍值；Flutter 对外按 iOS 的 Cal 返回。
-        report.put("calorie", item.getCalorie() / 10);
+        report.put("calorie", item.getCalorie());
         report.put("height", item.getHeight());
         report.put("pressure", item.getBarometricPressure());
         report.put("cadence", item.getCadence());
@@ -673,12 +795,101 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
         return result;
     }
 
-    // 实时检测统一走 SDK 3.2.2.1 会话接口 controlOpen（与 iOS controlOpen:dataType:block: 契约一致）。
+    // 停止后 SDK 会调用原会话的 onFinished。所有会话状态统一在主线程处理。
+    private void controlCompositeMeasurement(int type, Reply reply) {
+        if (measureSessionStarting || measureSessionActive) {
+            reply.error(-1, "single measurement in progress");
+            return;
+        }
+        if (type == 1) {
+            if (compositeSession != null) {
+                reply.error(-1, "composite measurement in progress");
+                return;
+            }
+            compositeSession = new CompositeSession(reply);
+        } else if (compositeSession == null) {
+            reply.success(success());
+            return;
+        } else if (compositeSession.stop != null) {
+            reply.error(-1, "composite measurement already stopping");
+            return;
+        } else {
+            compositeSession.stop = reply;
+        }
+        try {
+            DHBleSdk.INSTANCE.controlCompositeMeasurement(type, compositeSession);
+        } catch (RuntimeException error) {
+            if (type == 1) compositeSession = null;
+            else compositeSession.stop = null;
+            throw error;
+        }
+    }
+
+    void endCompositeOnDisconnect() {
+        main.post(() -> {
+            if (compositeSession != null) compositeSession.finish(false, -1);
+        });
+    }
+
+    private final class CompositeSession implements CompositeMeasurementCallback {
+        private Reply start;
+        private Reply stop;
+
+        CompositeSession(Reply start) { this.start = start; }
+
+        @Override public void onStarted() {
+            main.post(() -> {
+                if (compositeSession != this || start == null) return;
+                start.success(success());
+                start = null;
+            });
+        }
+
+        @Override public void onData(List<HealthRealtimeValue> results) {
+            JSONArray items = new JSONArray();
+            for (HealthRealtimeValue value : results) {
+                if (value != null) items.add(realtimePayload(value));
+            }
+            main.post(() -> {
+                if (compositeSession == this) {
+                    fireEvent("rwfit:compositeMeasurementData", "results", items);
+                }
+            });
+        }
+
+        @Override public void onFinished(HealthMeasurementResult result) {
+            main.post(() -> finish(result != null && result.isSuccess(),
+                    result == null ? -1 : result.getErrorCode()));
+        }
+
+        void finish(boolean ok, int code) {
+            if (compositeSession != this) return;
+            compositeSession = null;
+            if (start != null) {
+                start.error(code == 0 ? -1 : code, "composite measurement did not start");
+            } else {
+                JSONObject event = new JSONObject();
+                event.put("isSuccess", ok);
+                event.put("errorCode", code);
+                fireEvent("rwfit:compositeMeasurementComplete", event);
+            }
+            if (stop != null) {
+                if (ok) stop.success(success());
+                else stop.error(code == 0 ? -1 : code, "composite measurement stop failed");
+            }
+        }
+    }
+
+    // 单项检测走 SDK 的 controlOpen 接口。
     // 实时值由会话 onData 投递（HealthRealtimeValue 已含血糖/体温 /10 归一化，血压 value=收缩/extra=舒张）；
     // 赞念计数实时不走本通道，经 OnDevicePushListener 的 MUSLIM_COUNT 推送投递。
     // 停止请求等会话真正结束（onFinished）才回复，避免 await stop 后过早开始下一项测量；
     // 完成事件携带 isSuccess/errorCode（超时=6），Dart 侧可区分正常结束与失败。
     private void controlHealthData(MethodCall call, final Reply result) {
+        if (compositeSession != null) {
+            result.error(-1, "composite measurement in progress");
+            return;
+        }
         String keyName = call.argument("key");
         Integer stateArg = call.argument("state");
         int state = stateArg != null ? stateArg : 0;
@@ -783,7 +994,10 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
 
     /** 会话实时值 → rwfit:healthData（payload 形状与旧 HealthDataSyncBean 路径一致）。 */
     private void fireRealtimeValue(HealthRealtimeValue data) {
-        if (data == null) return;
+        if (data != null) fireEvent("rwfit:healthData", realtimePayload(data));
+    }
+
+    private static JSONObject realtimePayload(HealthRealtimeValue data) {
         int full = data.getDataType();
         JSONObject event = new JSONObject();
         event.put("dataType", dartHealthType(full));
@@ -792,7 +1006,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
             event.put("diastolic", data.getExtraValue());
         }
         event.put("time", data.getTimestamp());
-        fireEvent("rwfit:healthData", event);
+        return event;
     }
 
     /** SDK HealthDataType 全值码（0x0503 等）→ Dart HealthType 小编号。 */
@@ -1345,6 +1559,16 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
         menu.put("isSupportMotoVibrationLevel", bean.isSupportMotoVibrationLevel());
         menu.put("isSupportAlarmVibrationDuration", bean.isSupportAlarmVibrationDuration());
         menu.put("isSupportVibrationInterval", bean.isSupportVibrationInterval());
+        menu.put("isSupportVibrationControl", bean.isSupportVibrationControl());
+        menu.put("isSupportCountControl", bean.isSupportCountControl());
+        menu.put("isSupportPpgSampleRate", bean.isSupportPpgSampleRate());
+        menu.put("isSupportCustomerModel", bean.isSupportCustomerModel());
+        menu.put("isSupportDeviceSize", bean.isSupportDeviceSize());
+        menu.put("isSupportDeviceBodyColor", bean.isSupportDeviceBodyColor());
+        menu.put("isSupportVibrationSwitch", bean.isSupportVibrationSwitch());
+        menu.put("isSupportVibrationDuration", bean.isSupportVibrationDuration());
+        menu.put("isSupportCustomTextDisplay", bean.isSupportCustomTextDisplay());
+        menu.put("isSupportCompositeMeasurement", bean.isSupportCompositeMeasurement());
         menu.put("isStep", bean.isStep());
         menu.put("isSleep", bean.isSleep());
         menu.put("isHr", bean.isHr());
@@ -2127,6 +2351,12 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
                         fireEvent("rwfit:touchEvent", event);
                         return;
                     }
+                    if (data.getType() == DevicePushType.COUNT_CONTROL) {
+                        if (data.getValue() instanceof Boolean) {
+                            fireEvent("rwfit:countControl", "armed", data.getValue());
+                        }
+                        return;
+                    }
                     if (data.getType() == DevicePushType.MUSLIM_COUNT) {
                         // 赞念计数实时推送（原 HealthDataSyncBean 路径已移除，统一走 0x21 推送）
                         if (!(data.getValue() instanceof MuslimCountItemBean)) return;
@@ -2209,6 +2439,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
     }
 
     private void disposePersistentCallbacks() {
+        compositeSession = null;
         // 引擎拆除：会话状态复位；挂起的停止请求不再回复（Dart 侧已随引擎销毁）
         measureSessionStarting = false;
         measureSessionActive = false;
@@ -2352,7 +2583,7 @@ public class RwfitBlePlugin implements FlutterPlugin, MethodCallHandler,
 
     // ==================== 工具 ====================
 
-    private Map<String, Object> success() {
+    private static Map<String, Object> success() {
         Map<String, Object> m = new HashMap<>();
         m.put("code", 0);
         m.put("msg", "success");

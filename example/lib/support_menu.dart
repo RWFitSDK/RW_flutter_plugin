@@ -22,6 +22,16 @@ abstract final class DemoCapabilityKey {
   static const vibrationLevel = 'isSupportMotoVibrationLevel';
   static const alarmVibrationDuration = 'isSupportAlarmVibrationDuration';
   static const vibrationInterval = 'isSupportVibrationInterval';
+  static const vibrationControl = 'isSupportVibrationControl';
+  static const countControl = 'isSupportCountControl';
+  static const ppgSampleRate = 'isSupportPpgSampleRate';
+  static const customerModel = 'isSupportCustomerModel';
+  static const deviceSize = 'isSupportDeviceSize';
+  static const deviceBodyColor = 'isSupportDeviceBodyColor';
+  static const vibrationSwitch = 'isSupportVibrationSwitch';
+  static const vibrationDuration = 'isSupportVibrationDuration';
+  static const customTextDisplay = 'isSupportCustomTextDisplay';
+  static const compositeMeasurement = 'isSupportCompositeMeasurement';
   static const step = 'isStep';
   static const sleep = 'isSleep';
   static const heartRate = 'isHr';

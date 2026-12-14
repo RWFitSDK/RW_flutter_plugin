@@ -103,6 +103,9 @@ public class RWFitCallbackManager implements ScanDeviceCallback,
         data.put("name", device.getBleName());
         data.put("mac", device.getBleMac());
         data.put("rssi", device.getBleRssi());
+        data.put("deviceForm", device.getDeviceForm());
+        data.put("deviceBodyColor", device.getDeviceBodyColor());
+        data.put("deviceSize", device.getDeviceSize());
         fireEvent("rwfit:scanResult", data);
     }
 
@@ -145,6 +148,7 @@ public class RWFitCallbackManager implements ScanDeviceCallback,
 
     @Override
     public void onRingConnectFailed(BleDevice device, RingBleError reason) {
+        if (plugin != null) plugin.endCompositeOnDisconnect();
         clearConnectedMac();
         JSONObject data = new JSONObject();
         boolean disconnected = bindingCleared || reason == RingBleError.MANUAL_DISCONNECT
@@ -241,6 +245,7 @@ public class RWFitCallbackManager implements ScanDeviceCallback,
                 if (bean == null) continue;
                 JSONObject day = buildDay(bean.getTime());
                 day.put("duration", bean.getTotalSleepTime());
+                day.put("sleepCategory", bean.getSleepCategory());
                 day.put("beginTime", bean.getAsleepTime());
                 day.put("endTime", bean.getAwakeTime());
                 JSONArray items = new JSONArray();

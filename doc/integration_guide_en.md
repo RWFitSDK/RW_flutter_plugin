@@ -8,7 +8,7 @@
 
 - Dart SDK `^3.12.0`, Flutter `>=3.3.0`
 - Android minSdk **24** (Android 7.0+), compileSdk 35
-- iOS **15.0+** (raised with the 260922 SDK); simulator builds and execution are supported, while BLE features require a physical device
+- iOS **15.0+**. Use a physical device to test BLE features.
 
 ### 1.2 Terminology
 
@@ -16,12 +16,12 @@
 - **Device**: an RWFIT smart ring
 - **Upload**: data sent from the device to the app
 - **Command**: data or an operation sent from the app to the device
-- **Full replacement**: a write operation for which the protocol requires the complete collection to be sent back, such as alarms
+- **Full replacement** means submitting the entire list even when changing only one item, such as an alarm.
 
 ### 1.3 Notes
 
 1. Use this plugin together with the `example/` project where possible. For a basic integration, focus on the scan page and device page.
-2. All request/response methods return a `Future` and throw `RwfitException(code, message)` on failure. Events are typed `Stream`s; call `cancel()` in the page's `dispose` to avoid duplicate events.
+2. Await requests and handle errors with `try/catch`. Call `cancel()` on each subscription in `dispose` to avoid duplicate events.
 3. **iOS simulator builds and execution are supported**, but a simulator cannot scan for or connect to physical Bluetooth devices. Use a physical device to test BLE features.
 
 ---
@@ -30,7 +30,10 @@
 
 ### Step 1: Add the Plugin
 
-After cloning the repository, `example/` already uses a path dependency that points to the plugin root (`path: ../`), so it can be run directly:
+> [!NOTE]
+> Plugin `0.1.0` bundles Android `RW_SDK_V2_20261212` and iOS `RW_SDK_V2_261212`.
+
+To run the example app, use the following commands.
 
 ```bash
 git clone https://github.com/RWFitSDK/RW_flutter_plugin.git
@@ -47,7 +50,7 @@ dependencies:
   rwfit_ble:
     git:
       url: https://github.com/RWFitSDK/RW_flutter_plugin.git
-      ref: v0.0.10   # Pin the version; change this when upgrading
+      ref: v0.1.0   # Pin the version; change this when upgrading
   # Used by the permission example below. You may use the app's existing
   # permission-management solution instead.
   permission_handler: ^12.0.2
@@ -57,7 +60,7 @@ dependencies:
 flutter pub get          # After changing ref: flutter pub upgrade rwfit_ble
 ```
 
-> The first iOS build runs `pod install` automatically; no custom native host is required.
+> You can skip the manual `pod install` step on the first iOS build.
 
 ### Step 2: Platform Configuration
 
@@ -65,7 +68,7 @@ flutter pub get          # After changing ref: flutter pub upgrade rwfit_ble
 
 Set `minSdk = 24` in `android/app/build.gradle.kts`.
 
-> ⚠️ **Required: register the plugin's bundled native SDK repository.** A successful `pub get` does not guarantee that Android can build. The RW ring native SDK AAR (`com.rwfit:blesdk-rwfit`) is bundled in the plugin's `android/repo` directory. **Gradle resolves `:app` transitive dependencies using the app's repository list; repositories declared inside the plugin do not propagate.** The app must therefore register the plugin's `repo` as a local Maven repository, or the build fails with `Could not find com.rwfit:blesdk-rwfit:2.260922`.
+> **Required** — Register the local Maven repository shown below in your app. If the build reports `Could not find com.rwfit:blesdk-rwfit:2.261212`, check this configuration.
 
 Add the following to `allprojects.repositories` in the app's root `android/build.gradle.kts`:
 
@@ -74,8 +77,6 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        // RWFIT plugin's bundled native SDK repository. Using the :rwfit_ble
-        // subproject's projectDir supports both path and git dependencies.
         maven { url = uri("${project(":rwfit_ble").projectDir}/repo") }
     }
 }
@@ -110,7 +111,7 @@ Android 12+ requires runtime requests for `BLUETOOTH_SCAN` and `BLUETOOTH_CONNEC
 
 **iOS**
 
-The iOS SDK is provided as `DHBleSDK.xcframework` with both device and simulator slices. A simulator can be used for builds and UI debugging, but it cannot scan for or connect to physical Bluetooth devices.
+Use the simulator for UI debugging and a physical device for scanning and connecting.
 
 `Info.plist`:
 
@@ -126,6 +127,7 @@ The iOS SDK is provided as `DHBleSDK.xcframework` with both device and simulator
 ```dart
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:rwfit_ble/rwfit_ble.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -142,14 +144,16 @@ if (Platform.isAndroid) {
 await RwfitBle.instance.init();
 ```
 
-> The plugin is distributed as Dart source plus bundled native SDKs. No native obfuscation configuration is required.
+> No additional obfuscation rules are required.
 
 ---
 
 ## 3. API Reference
 
-> All methods return `Future` and throw `RwfitException(code, message)` on failure. Ordinary read/write commands wait for a device response. Startup methods such as scanning, connecting, finding a device, powering off, factory reset, health sync, and OTA only confirm that the task was initiated; use the corresponding event to determine the final state.
-> Events are exposed as typed `Stream`s. Cancel subscriptions when the page is disposed.
+> Await each command and catch `RwfitException` on failure. Read and write commands complete after the device responds. For scanning, connecting, finding a device, powering off, factory reset, health sync and OTA, a successful call only confirms that the task started. Listen for the corresponding event to determine the outcome.
+> Subscribe with `listen()` and call `cancel()` on each subscription when the page is disposed.
+
+In the examples, `ring` is `RwfitBle.instance` and `menu` is the current device’s `onFunctionMenu` event. Wait for each read or write to return before issuing another command. See §4.1 for argument validation and errors.
 
 ### 3.1 Device Scanning, Connection, Binding, and Reconnection
 
@@ -168,6 +172,9 @@ await RwfitBle.instance.init();
 | `name` | `String` | Device name |
 | `mac` | `String` | MAC address |
 | `rssi` | `int` | Signal strength |
+| `deviceForm` | `int` | Product form, 0/1 ring, 2/3 bracelet, 4/5 wristband (without/with a screen), 6 watch, -1 unavailable |
+| `deviceBodyColor` | `int` | 0 unset, 1 black, 2 pink, 3 red, 4 silver, 5 gold, -1 unavailable |
+| `deviceSize` | `int` | Size number, 0 unset, -1 unavailable |
 | `uuid` | `String?` | **iOS only**; primary device identifier that must be passed back when connecting |
 
 ```dart
@@ -212,13 +219,13 @@ await ring.startScan();
 #### 3.1.5 Local Binding, Automatic Reconnection, and Unbinding
 
 > [!IMPORTANT]
-> As with the native SDKs, the app is responsible for local binding and persistence; see `example/lib/device_store.dart`. Save `{name, mac, uuid}` when the connection becomes ready and load it for reconnection on the next launch. On iOS, call `iosSetBindedStatus(true)` before reconnecting. See section 4.3 for the recommended flow.
+> Save `{name, mac, uuid}` when the connection is ready and load it on the next launch to reconnect. On iOS, call `iosSetBindedStatus(true)` first. See §4.3 and `example/lib/device_store.dart`.
 
 | Method | Parameters | Returns | Description |
 |--------|------------|---------|-------------|
-| `reconnect([BleDevice? device])` | Optional; Android requires a device with `mac`, while iOS may pass null and use native reconnection | `Future<void>` | Reconnect a bound device |
-| `iosSetBindedStatus(bool isBinded)` | `isBinded`: binding state | `Future<void>` | **iOS only**; Android no-op |
-| `unbind()` | None | `Future<void>` | Unbind; Android sends the unbind command, while iOS clears binding state and disconnects |
+| `reconnect([BleDevice? device])` | Pass a device with a `mac` on Android. On iOS, you can omit the argument. | `Future<void>` | Reconnect a bound device |
+| `iosSetBindedStatus(bool isBinded)` | `isBinded` indicates binding status | `Future<void>` | iOS only |
+| `unbind()` | None | `Future<void>` | Unbind and disconnect the device. You can also call this while the device is offline. |
 
 #### 3.1.6 Device Capability Table
 
@@ -237,7 +244,7 @@ await ring.startScan();
 
 **Capability properties:**
 
-`onFunctionMenu.raw` and `getFunctionList()['supportMenu']` return the same capability properties:
+After receiving `onFunctionMenu`, check the relevant flag, such as `menu.isSupportCountControl`. You can also look up flags by name in `menu.raw` or `(await ring.getFunctionList())['supportMenu']`.
 
 | Property | Type | Description |
 |----------|------|-------------|
@@ -255,6 +262,7 @@ await ring.startScan();
 | `isSupportMotoVibrationLevel` | `bool` | Motor vibration-level support |
 | `isSupportAlarmVibrationDuration` | `bool` | Alarm vibration-count support |
 | `isSupportVibrationInterval` | `bool` | Vibration-interval support |
+| `isSupportVibrationControl` | `bool` | Custom vibration control |
 | `isStep` | `bool` | Step support |
 | `isHr` | `bool` | Heart-rate support |
 | `isBloodPress` | `bool` | Blood-pressure support |
@@ -290,6 +298,15 @@ await ring.startScan();
 | `isFactoryReset` | `bool` | Factory-reset support |
 | `isPushMessage` | `bool` | Message-push support |
 | `isSupportCustomNumberDisplay` | `bool` | Custom number display support |
+| `isSupportCountControl` | `bool` | Count recognition |
+| `isSupportPpgSampleRate` | `bool` | PPG sample rate |
+| `isSupportCustomerModel` | `bool` | Customer model |
+| `isSupportDeviceSize` | `bool` | Device size |
+| `isSupportDeviceBodyColor` | `bool` | Device color |
+| `isSupportVibrationSwitch` | `bool` | Master vibration switch |
+| `isSupportVibrationDuration` | `bool` | Vibration duration |
+| `isSupportCustomTextDisplay` | `bool` | Custom text |
+| `isSupportCompositeMeasurement` | `bool` | Composite measurement |
 
 **How to obtain capabilities:**
 
@@ -299,7 +316,7 @@ await ring.startScan();
 | `getFunctionList()` | `Future<Map<String, dynamic>>` | Actively gets the current table under `supportMenu` |
 
 > [!NOTE]
-> Prefer subscribing to `onFunctionMenu`. Before the table has been received, `getFunctionList()['supportMenu']` may be empty.
+> Prefer subscribing to `onFunctionMenu`. Until the first event arrives, `(await ring.getFunctionList())['supportMenu']` may be empty.
 
 ### 3.2 Device Operations
 
@@ -309,8 +326,8 @@ await ring.startScan();
 
 | Method | Parameters | Returns | Description |
 |--------|------------|---------|-------------|
-| `getSdkVersion()` | None | `Future<String>` | Native SDK version |
-| `getPluginVersion()` | None | `Future<String>` in `pluginVer_sdkVer` format | Plugin-specific API |
+| `getSdkVersion()` | None | `Future<String>` | Get the SDK version |
+| `getPluginVersion()` | None | `Future<String>` | Get the plugin and SDK versions in `pluginVer_sdkVer` format |
 
 ##### 3.2.1.1 Get Bluetooth MAC Address
 
@@ -355,6 +372,10 @@ Failures throw `RwfitException`. Check `code` and `message` for error details.
 | `deviceClazz` | `String` | Device model |
 | `deviceNo` | `String` | Firmware version |
 | `uiVersion` | `String` | UI version |
+| `customerModel` | `String` | Customer model |
+| `deviceForm` | `int` | Product form, 0/1 ring, 2/3 bracelet, 4/5 wristband (without/with a screen), 6 watch, -1 unavailable |
+| `deviceBodyColor` | `int` | 0 unset, 1 black, 2 pink, 3 red, 4 silver, 5 gold, -1 unavailable |
+| `deviceSize` | `int` | Size number, 0 unset, -1 unavailable |
 
 > [!CAUTION]
 > `deviceClazz` is the key field for matching OTA firmware. Before upgrading, confirm that the device value exactly matches the model declared by the firmware vendor.
@@ -382,7 +403,7 @@ Failures throw `RwfitException`. Check `code` and `message` for error details.
 |--------|------------|---------|-------------|
 | `getVideoHid()` | None | `Future<int>` | Get the `hidOpen` mode |
 | `setVideoHid(int hidOpen)` | 0=off, 1=video, 2=Book, 3=Music | `Future<void>` | Set HID mode |
-| `createOrRemoveBond(int type, String mac)` | `type`: 1=pair, 2=unpair<br>`mac`: device MAC | `Future<bool>` indicating whether the operation was initiated | **Android only**, for system HID pairing; iOS no-op returns `false` |
+| `createOrRemoveBond(int type, String mac)` | `type`: 1=pair, 2=unpair<br>`mac`: device MAC | `Future<bool>` indicating whether the operation was initiated | **Android only**, for system HID pairing |
 
 ##### 3.2.1.6 Get and Set LED Brightness
 
@@ -409,7 +430,7 @@ Failures throw `RwfitException`. Check `code` and `message` for error details.
 
 > Capability: `isTakePhoto`. Check support with `menu.raw['isTakePhoto'] == true`.
 >
-> The app must provide its own camera page, for example using a Flutter camera library, and handle camera permissions, photo capture, and saving. Simply opening the system camera does not enable this feature.
+> Request camera permission, handle shutter events and save photos on the camera page in your app. Opening the system camera alone does not enable remote capture.
 
 | Method | Parameters | Returns |
 |--------|------------|---------|
@@ -469,7 +490,7 @@ try {
 |--------|------------|---------|-------------|
 | `setAlarm(List<Alarm> alarms)` | Complete alarm list | `Future<void>` | **Full replacement** of all alarms |
 
-> ⚠️ The protocol cannot update one alarm independently. Any change requires `getAlarm → copyWith → setAlarm` with the complete list.
+> To change one alarm, read the full list with `getAlarm()`, edit the target entry with `copyWith()`, then submit the entire list with `setAlarm()`.
 
 **`Alarm` fields:**
 
@@ -526,8 +547,8 @@ Use `copyWith(...)` to change selected fields while preserving the others.
 
 | Method | Parameters | Returns | Platform | Description |
 |--------|------------|---------|----------|-------------|
-| `pushMessage(Map<String, dynamic> msg)` | See below | `Future<void>` | **Android** | App pushes a message to the device display; iOS no-op |
-| `setNotificationSwitch(Map<String, dynamic> switches)` | See below | `Future<void>` | **iOS** | Set ANCS notification-forwarding switches; Android no-op |
+| `pushMessage(Map<String, dynamic> msg)` | See below | `Future<void>` | **Android** | App pushes a message to the device display |
+| `setNotificationSwitch(Map<String, dynamic> switches)` | See below | `Future<void>` | **iOS** | Set ANCS notification-forwarding switches |
 | `getNotificationSwitch()` | None | `Future<Map<String, dynamic>>` | **iOS** | Get notification switches; Android returns `{}` |
 
 **`pushMessage` parameter map:**
@@ -566,7 +587,7 @@ Use `copyWith(...)` to change selected fields while preserving the others.
 
 | Method / Stream | Parameters | Returns | Platform | Description |
 |-----------------|------------|---------|----------|-------------|
-| `controlPhone(CallControlAction action)` | `answer` or `reject` | `Future<void>` | **Android** | Send answer/reject state to the device; iOS no-op |
+| `controlPhone(CallControlAction action)` | `answer` or `reject` | `Future<void>` | **Android** | Send answer/reject state to the device |
 | `onCallControl` | — | `Stream<CallControlEvent>` | **Android** | Device-originated answer/reject action |
 
 **`CallControlEvent` fields:**
@@ -574,9 +595,9 @@ Use `copyWith(...)` to change selected fields while preserving the others.
 | Field | Type | Description |
 |-------|------|-------------|
 | `action` | `CallControlAction?` | `answer` or `reject`; null for an unknown value |
-| `rawValue` | `int` | Raw Android SDK callback: 1=answer, 2=reject |
+| `rawValue` | `int` | 1 for answer, 2 for reject |
 
-> iOS calls are handled by the system. `controlPhone` is a no-op and `onCallControl` emits no events on iOS.
+> Only call `controlPhone` and subscribe to `onCallControl` on Android.
 
 ###### 3.2.1.14.3 Music Control
 
@@ -672,7 +693,9 @@ Use this API only when `isRememberSwitch == true`. It enables or disables the Dh
 
 **`TouchAction` values:** `singleTap`, `doubleTap`, `tripleTap`, `longPress`, `swing`, `fallDetected`, `cameraTakePicture`, `musicPlay`, `musicPause`, `musicPrev`, `musicNext`, `musicVolumeUp`, `musicVolumeDown`, `unknown`.
 
-> Camera actions are supported on both platforms. Music control depends on platform system capabilities and is supported by the Flutter event contract only on Android.
+> Enable [3.2.1.24 Set Fall Detection](#32124-set-fall-detection) and listen to `onTouchEvent`. A fall event has `keyType == 2` and `action == TouchAction.fallDetected`.
+
+> Camera events are available on both platforms. Music control events are available only on Android.
 
 ##### 3.2.1.22 Get and Set Vibration Interval
 
@@ -715,11 +738,7 @@ When enabled, detected falls are emitted through `onTouchEvent` with `action == 
 
 ##### 3.2.1.29 Sedentary Reminder
 
-> Capability bit: `isSupportSedentary` (`FunctionMenu.isSupportSedentary`). Only usable on devices that support it.
->
-> Mirrors native SDK doc §3.2.1.29; identical semantics on both platforms.
->
-> Within the configured period, the device vibrates when it detects continuous sedentary time exceeding the reminder interval.
+> Check `menu.isSupportSedentary` first. During the configured period, the device vibrates when continuous sitting exceeds the reminder interval.
 
 | Method | Parameters | Returns | Description |
 |--------|------------|---------|-------------|
@@ -736,6 +755,9 @@ When enabled, detected falls are emitted through `onTouchEvent` with `action == 
 | `intervalMinutes` | `int` | Reminder interval in minutes |
 
 ```dart
+final config = await ring.getSedentaryReminder();
+debugPrint(config.intervalMinutes.toString());
+
 // Enable, 09:00–18:00, remind after 60 minutes of continuous inactivity
 await ring.setSedentaryReminder(ReminderConfig(
   isOpen: true,
@@ -747,13 +769,14 @@ await ring.setSedentaryReminder(ReminderConfig(
 
 ##### 3.2.1.30 Hydration Reminder
 
-> Capability bit: `isDrink` (`FunctionMenu.isDrink`). Only usable on devices that support it.
->
-> Mirrors native SDK doc §3.2.1.30. Within the configured period, the device vibrates periodically at the reminder interval.
+> Check `menu.isDrink` first. During the configured period, the device vibrates at the selected interval.
 
 Methods: `getDrinkReminder()` / `setDrinkReminder(ReminderConfig config)`. `ReminderConfig` is shared with 3.2.1.29 (`isOpen` is the drink-reminder switch, `intervalMinutes` the trigger interval).
 
 ```dart
+final config = await ring.getDrinkReminder();
+debugPrint(config.intervalMinutes.toString());
+
 // Enable, 08:00–22:00, every 30 minutes
 await ring.setDrinkReminder(ReminderConfig(
   isOpen: true,
@@ -763,13 +786,41 @@ await ring.setDrinkReminder(ReminderConfig(
 ));
 ```
 
+##### 3.2.1.31 Custom Vibration Control
+
+Check `menu.isSupportVibrationControl` after receiving `onFunctionMenu`. Wait for each call to complete before sending another command.
+
+`Future<void> controlVibration({required int mode, required int strength, int groupCount = 0, int frequency = 0, int pause = 0})`
+
+| Parameter | Values |
+| --- | --- |
+| `mode` | 1–15 pulses for a single burst, or 255 for continuous or repeating vibration |
+| `strength` | 1 low, 2 medium, 3 high, or 0 to stop and ignore the pattern |
+| `groupCount` | 1–15 pulses per group |
+| `frequency` | 1–10 pulses per second within a group |
+| `pause` | 1–255 in units of 100 ms between groups |
+
+Leave the last three parameters at zero for a single burst or continuous vibration. To repeat a pattern, set `mode` to 255 and supply all three. Invalid arguments throw `ArgumentError`. Device command failures throw `RwfitException`.
+
+```dart
+if (menu.isSupportVibrationControl) {
+  await ring.controlVibration(mode: 3, strength: 2);
+  // The example sends three medium pulses. Use the following commands separately for continuous vibration, a repeating pattern or stop.
+  // await ring.controlVibration(mode: 255, strength: 2);
+  // await ring.controlVibration(
+  //   mode: 255, strength: 2, groupCount: 3, frequency: 2, pause: 10,
+  // );
+  // await ring.controlVibration(mode: 255, strength: 0);
+}
+```
+
 ##### 3.2.1.32 Custom Number Display
 
 Capability: `isSupportCustomNumberDisplay`. Available only on devices that support this capability.
 
 `Future<void> showCustomNumber(int number)`
 
-Displays an app-defined number on the device for 3 seconds. Calling again updates the number and restarts the 3-second timer. The app defines what the number means. Values are clamped to 0–9999. After a successful call, the app can continue without waiting for the 3-second display period to end. Failures throw `RwfitException`.
+Displays an app-defined number on the device for 3 seconds. Calling again updates the number and restarts the 3-second timer. The app defines what the number means. Pass an integer from 0 to 9999. After a successful call, the app can continue without waiting for the 3-second display period to end. Failures throw `RwfitException`.
 
 ```dart
 // Call after onFunctionMenu confirms support
@@ -778,27 +829,137 @@ if (menu.isSupportCustomNumberDisplay) {
 }
 ```
 
+##### 3.2.1.33 Count Recognition and State Changes
+
+Check `menu.isSupportCountControl`. Changing the switch preserves the accumulated count. Read the initial state with `getCountControl()` and listen for changes on `onCountControl`. Live counts still arrive on `onRealtimeData` as `HealthType.muslimCount`.
+
+- `Future<void> setCountControl(bool armed)`
+- `Future<bool> getCountControl()`
+- `Stream<bool> get onCountControl`
+
+```dart
+if (menu.isSupportCountControl) {
+  final changes = ring.onCountControl.listen((armed) => debugPrint('armed=$armed'));
+  try {
+    await ring.setCountControl(true);
+    debugPrint((await ring.getCountControl()).toString());
+  } finally {
+    await changes.cancel();
+  }
+}
+```
+
+##### 3.2.1.34 Customer Model
+
+Check `menu.isSupportCustomerModel`. Use 1–8 ASCII letters or digits. The value also appears in `FirmwareInfo.customerModel`. This setting changes the business identifier only. Continue to use `FirmwareInfo.deviceClazz` for OTA matching.
+
+- `Future<void> setCustomerModel(String model)`
+- `Future<String> getCustomerModel()`
+
+```dart
+if (menu.isSupportCustomerModel) {
+  await ring.setCustomerModel('MODEL001');
+  debugPrint((await ring.getCustomerModel()).toString());
+}
+```
+
+##### 3.2.1.35 Custom Text and Display Duration
+
+Check `menu.isSupportCustomTextDisplay`. Pass a nonempty string of ASCII letters or digits. The device displays the first five characters. Set `durationSeconds` to 1–255 seconds. The call completes when the device accepts the command. Sending new text restarts the timer.
+
+- `Future<void> showCustomText(String text, int durationSeconds)`
+
+```dart
+if (menu.isSupportCustomTextDisplay) {
+  await ring.showCustomText('A627', 5);
+}
+```
+
+##### 3.2.1.36 Device Body Color
+
+Check `menu.isSupportDeviceBodyColor`. Use 0 for unset, 1 for black, 2 for pink, 3 for red, 4 for silver or 5 for gold. In scan results and firmware information, `deviceBodyColor` can be `-1` when unavailable. The setter accepts only 0–5.
+
+- `Future<void> setDeviceBodyColor(int color)`
+- `Future<int> getDeviceBodyColor()`
+
+```dart
+if (menu.isSupportDeviceBodyColor) {
+  await ring.setDeviceBodyColor(4);
+  debugPrint((await ring.getDeviceBodyColor()).toString());
+}
+```
+
+##### 3.2.1.37 Master Vibration Switch
+
+Check `menu.isSupportVibrationSwitch`. Pass `true` to enable vibration or `false` to disable it. For a direct vibration command, see §3.2.1.31.
+
+- `Future<void> setVibrationSwitch(bool enabled)`
+- `Future<bool> getVibrationSwitch()`
+
+```dart
+if (menu.isSupportVibrationSwitch) {
+  await ring.setVibrationSwitch(true);
+  debugPrint((await ring.getVibrationSwitch()).toString());
+}
+```
+
+##### 3.2.1.38 Device Size
+
+Check `menu.isSupportDeviceSize`. Use a size number from 0 to 255. For example, 9 means size 9 and 0 clears the setting. A `deviceSize` of `-1` in scan results or firmware information means unavailable. Do not send that value to the setter.
+
+- `Future<void> setDeviceSize(int size)`
+- `Future<int> getDeviceSize()`
+
+```dart
+if (menu.isSupportDeviceSize) {
+  await ring.setDeviceSize(9);
+  debugPrint((await ring.getDeviceSize()).toString());
+}
+```
+
+##### 3.2.1.39 Vibration Pulse Duration
+
+Check `menu.isSupportVibrationDuration`. Set the length of one pulse to 100–1000 milliseconds. See §3.2.1.22 for the interval between pulses and §3.2.1.20 for the alarm vibration count.
+
+- `Future<void> setVibrationDuration(int durationMs)`
+- `Future<int> getVibrationDuration()`
+
+```dart
+if (menu.isSupportVibrationDuration) {
+  await ring.setVibrationDuration(300);
+  debugPrint((await ring.getVibrationDuration()).toString());
+}
+```
+
 #### 3.2.2 Health Data: Real-Time Measurement and All-Day Monitoring
 
-##### 3.2.2.1 Start and Stop Real-Time Health Measurement
+##### 3.2.2.0 Single Measurement
 
 | Method / Stream | Parameters | Returns | Description |
 |-----------------|------------|---------|-------------|
 | `startRealtimeMeasure(RealtimeMetric m)` | `m`: measurement enum | `Future<void>` | Start real-time measurement |
 | `stopRealtimeMeasure(RealtimeMetric m)` | `m`: measurement enum | `Future<void>` | Stop real-time measurement |
 | `onRealtimeData` | — | `Stream<RealtimeData>` | Real-time measurement data |
-| `onRealtimeMeasureComplete` | — | `Stream<RealtimeMeasureResult>` | Single-measurement completion event; `isSuccess=false` means failure/timeout (Android, `errorCode` carries the SDK code, 6 for timeout; iOS always reports success) |
+| `onRealtimeMeasureComplete` | — | `Stream<RealtimeMeasureResult>` | Both platforms return `isSuccess` and `errorCode` for this measurement. |
+
+For single and composite measurements, `!result.isSuccess && result.errorCode == 9` means the measurement failed because the device was unworn. Ask the user to put it on and retry. Do not infer current wear status from the result.
 
 > ⚠️ **Mutual exclusion:** only one measurement type can be active. Stop the current type before starting another.
 
 A successful `startRealtimeMeasure()` means only that the device accepted the start command. Subscribe to `onRealtimeMeasureComplete` before starting; the event indicates completion:
 
 ```dart
-final completeSub = ring.onRealtimeMeasureComplete.listen((_) {
-  print('Measurement complete');
+final completeSub = ring.onRealtimeMeasureComplete.listen((result) {
+  if (!result.isSuccess) debugPrint('errorCode=${result.errorCode}');
 });
-
-await ring.startRealtimeMeasure(RealtimeMetric.hr);
+try {
+  await ring.startRealtimeMeasure(RealtimeMetric.hr);
+  // To stop early, call await ring.stopRealtimeMeasure(RealtimeMetric.hr).
+} catch (_) {
+  await completeSub.cancel();
+  rethrow;
+}
+// Keep completeSub in the page state and call completeSub.cancel() on disposal.
 ```
 
 **`RealtimeMetric` enum:**
@@ -838,6 +999,42 @@ Celsius, for example `36.5`.
 | `HealthType.muslimCount` | 10 | Real-time Dhikr count |
 | `HealthType.temperature` | 11 | Real-time body temperature (°C) |
 | `HealthType.hrv` | 13 | HRV |
+
+##### 3.2.2.1 Composite Measurement
+
+Check `menu.isSupportCompositeMeasurement`. Single and composite measurements are mutually exclusive. Subscribe to both streams before starting and finish the active measurement before switching.
+
+| API | Returns | Behavior |
+| --- | --- | --- |
+| `controlCompositeMeasurement(int type)` | `Future<void>` | 1 starts and waits for device confirmation. 0 stops and waits for the active session to finish. |
+| `onCompositeMeasurementData` | `Stream<List<RealtimeData>>` | Each event contains every metric in a single report. |
+| `onCompositeMeasurementComplete` | `Stream<RealtimeMeasureResult>` | Each started session emits one completion result with the SDK error code. |
+
+A session may send multiple batches. The device determines the available metrics. Items in a batch share `timestampSec` in Unix seconds. Use `type` to identify each metric. Blood pressure uses `value` for systolic and `diastolic` for diastolic pressure. Wait for completion even after receiving data. A rejected start throws `RwfitException` without a completion event.
+
+```dart
+if (menu.isSupportCompositeMeasurement) {
+  final data = ring.onCompositeMeasurementData.listen((batch) {
+    for (final item in batch) {
+      debugPrint('${item.timestampSec} ${item.type} ${item.value} ${item.diastolic}');
+    }
+  });
+  final done = ring.onCompositeMeasurementComplete.listen((result) {
+    if (!result.isSuccess && result.errorCode == 9) {
+      debugPrint('Put on the device and retry this measurement.');
+    }
+  });
+  try {
+    await ring.controlCompositeMeasurement(1);
+  } catch (_) {
+    await data.cancel();
+    await done.cancel();
+    rethrow;
+  }
+  // To stop early, call await ring.controlCompositeMeasurement(0).
+  // Keep both subscriptions and call data.cancel() and done.cancel() on disposal.
+}
+```
 
 ##### 3.2.2.2 Configure All-Day Health Monitoring Intervals
 
@@ -889,6 +1086,8 @@ Use `copyWith(...)` to change the switch or interval while retaining other field
 
 ##### 3.2.2.3 Synchronize All-Day Health History
 
+Subscribe to the sync events before calling `syncAllHealthData()`. The call returns once synchronization starts. Each `onSyncResult` event contains one data type and may include several days of records. Use `onSyncFinish` to detect completion and `onSyncError` to handle failures.
+
 | Method / Stream | Parameters | Returns | Description |
 |-----------------|------------|---------|-------------|
 | `syncAllHealthData()` | None | `Future<void>` | Start full health-data synchronization |
@@ -917,7 +1116,7 @@ Use `copyWith(...)` to change the switch or interval while retaining other field
 | type | Typical fields | Description |
 |------|----------------|-------------|
 | `step` | `time`, `date`, `activityDataInterval`, `totalSteps`, `totalCalorie`, `totalDistance`, `items[{time,index,steps,calorie,distance}]` | Steps |
-| `sleep` | `time`, `date`, `duration`, `beginTime`, `endTime`, `items[{len,sleepType}]` | Sleep |
+| `sleep` | `time`, `date`, `sleepCategory`, `duration`, `beginTime`, `endTime`, `items[{len,sleepType}]` | Sleep |
 | `hr` | `time`, `date`, `items[{time,hr}]` | Heart rate |
 | `bo` | `time`, `date`, `items[{time,bloodOxy}]` | Blood oxygen |
 | `bp` | `time`, `date`, `items[{time,systolic,diastolic}]` | Blood pressure |
@@ -957,7 +1156,7 @@ Each `step` date object contains:
 
 ###### 3.2.2.4.4 Sleep Data
 
-Each `sleep` date object contains:
+A day may contain multiple sleep records. Read each entry in `SyncResult.data` and use `sleepCategory` to distinguish night sleep from naps. Using the date as a unique key can overwrite records.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -965,11 +1164,12 @@ Each `sleep` date object contains:
 | `date` | `String` | Date in `yyyyMMdd` format |
 | `duration` | `int` | Total sleep duration in minutes |
 | `beginTime` / `endTime` | `int` | Sleep/wake Unix timestamps in seconds |
+| `sleepCategory` | `int` | Category for the whole record, 0 for night sleep and 1 for a nap |
 | `items` | `List<Map>` | `{len, sleepType}`; `len` is in minutes |
 
 Historical `sleepType`: 0=awake, 1=light sleep, 2=deep sleep, 3=REM.
 
-> These values differ from the raw real-time sleep protocol in 3.2.5.3, where 1=deep, 2=light, 3=awake, and 4=REM. Do not mix the protocols.
+> Real-time sleep data (§3.2.5.3) uses different status values. Keep these separate from historical `sleepType` values.
 
 ###### 3.2.2.4.5 Dhikr Count Data
 
@@ -1013,6 +1213,7 @@ try {
   final response = await request.close();
   final body = await response.transform(utf8.decoder).join();
   final result = jsonDecode(body) as Map<String, dynamic>;
+  debugPrint(result['code'].toString());
 } finally {
   client.close();
 }
@@ -1151,10 +1352,10 @@ After connecting the device, subscribe to `onWorkoutRealtimeData`, then call `se
 | `duration` | `int` | Workout duration in seconds |
 | `steps` | `int` | Step count |
 | `distance` | `int` | Distance in m |
-| `calorie` | `int` | Calories in Cal |
+| `calorie` | `int` | Energy in cal, divide by 1000 for kcal |
 | `heartRate` | `int` | Real-time heart rate |
-| `dataType` | `WorkoutDataType` | Always `appWorkoutData` in the public contract |
-| `rawDataType` | `int` | Always `0x0223` in the public contract |
+| `dataType` | `WorkoutDataType` | Always `appWorkoutData` |
+| `rawDataType` | `int` | Always `0x0223` |
 
 **`WorkoutDataType` enum:**
 
@@ -1184,7 +1385,7 @@ After connecting the device, subscribe to `onWorkoutRealtimeData`, then call `se
 | `date` | `String` | Date in `yyyyMMdd` format |
 | `sportType` | `int` | Sport type |
 | `duration` | `int` | Duration in seconds |
-| `step` / `distance` / `calorie` | `int` | Steps / distance in m / calories in Cal |
+| `step` / `distance` / `calorie` | `int` | Steps / distance in m / energy in cal, divide by 1000 for kcal |
 | `height` / `pressure` | `int` | Height / air pressure |
 | `cadence` / `speed` / `pace` | `int` / `double` / `int` | Cadence / speed in m/h / pace |
 | `averageHeartRate` | `int` | Average heart rate |
@@ -1213,16 +1414,22 @@ final sportType = state.isRunning ? state.sportType : 7; // 7=running
 if (!state.isRunning) {
   await ring.controlWorkout(sportType, WorkoutControlType.start);
 }
+```
 
-// Pause, resume, or end in response to user actions.
+When the user taps **Stop**, use the same `sportType` and subscription from above.
+
+```dart
 await ring.controlWorkout(sportType, WorkoutControlType.end);
 await ring.setWorkoutRealtimeEnabled(false);
 await sub.cancel();
 
 final reports = await ring.getWorkoutReports();
+debugPrint(reports.length.toString());
 ```
 
-#### 3.2.5 Raw Sensor Data
+#### 3.2.5 Raw Sensor Data (Custom Feature)
+
+Use `onFunctionMenu` to check whether the device supports the required data type. See [3.1.6 Device Capability Table](#316-device-capability-table).
 
 `SensorRawSelection` defines the valid sensor combinations:
 
@@ -1292,34 +1499,43 @@ On devices that support this feature, sleep packets are pushed automatically thr
 | 3 | Awake |
 | 4 | REM |
 
-This is the raw real-time sleep protocol and differs from historical `sleepType` in 3.2.2.4.4.
+Keep real-time sleep status values separate from historical `sleepType` values (§3.2.2.4.4).
 
-#### 3.2.6 Recording
+##### 3.2.5.4 PPG Sample Rate
 
-Recording control, status queries, and recording file management for smart recording rings.
-Requires a device with a built-in microphone — check `FunctionMenu.isSupportRecording` first
-and do not call these APIs when unsupported.
+Check `menu.isSupportPpgSampleRate`. Use a firmware-supported rate from 0 to 1000 Hz. Setting the sample rate does not start collection. For the scheduled monitoring interval, see §3.2.5.0.
 
-##### 3.2.6.1 Start/Stop Recording
-
-> Controls the device to start or stop recording; the device stores the recording locally.
-
-Method: `Future<int> recordControl(bool start)` — `start` true starts, false stops. The returned
-value is the resulting status: 0x01 recording, 0x00 idle.
+- `Future<void> setPpgSampleRate(int sampleRate)`
+- `Future<int> getPpgSampleRate()`
 
 ```dart
-final status = await ring.recordControl(true); // 0x01 = recording started
+if (menu.isSupportPpgSampleRate) {
+  await ring.setPpgSampleRate(100);
+  debugPrint((await ring.getPpgSampleRate()).toString());
+}
 ```
 
-##### 3.2.6.2 Query Recording Status
+#### 3.2.6 AI Recording
 
-> Queries whether the device is currently recording plus the recording-storage capacity;
-> recommended to query once after connecting. Active queries use `getRecordStatus()`; status
-> changes made on the device side arrive via the `onRecordStatus` push (both platforms).
+> Use these APIs only on rings with a microphone and `menu.isSupportRecording == true`.
 
-A failed query does not mean the device is idle. Query again and confirm the current status before choosing `recordControl(true)` to start recording or `recordControl(false)` to stop recording.
+##### 3.2.6.1 Start or Stop Recording
 
-Method: `Future<RecordStatus> getRecordStatus()` · Stream: `Stream<RecordStatus> get onRecordStatus`
+Call `recordControl(true)` to start recording on the ring or `recordControl(false)` to stop. The returned `Future<int>` gives the new state (`0x01` for recording, `0x00` for idle).
+
+```dart
+final status = await ring.recordControl(true);
+debugPrint(status == 0x01 ? 'Recording' : 'Idle');
+```
+
+##### 3.2.6.2 Check Recording Status
+
+After connecting, call `getRecordStatus()` to check the current state and available storage. Subscribe to `onRecordStatus` to receive changes made on the ring. If a query fails, check the state again before starting or stopping a recording.
+
+| API | Return type |
+| --- | --- |
+| `getRecordStatus()` | `Future<RecordStatus>` |
+| `onRecordStatus` | `Stream<RecordStatus>` |
 
 **`RecordStatus` fields:**
 
@@ -1327,8 +1543,8 @@ Method: `Future<RecordStatus> getRecordStatus()` · Stream: `Stream<RecordStatus
 |-------|------|-------------|
 | `status` | `int` | 0x01 recording; 0x00 idle |
 | `recording` | `bool` | Whether currently recording |
-| `startTime` | `int` | Start timestamp of the current recording, **seconds**; only present while recording |
-| `duration` | `int` | Elapsed recording time, **seconds**; only present while recording |
+| `startTime` | `int` | Unix timestamp in seconds when recording started. Valid only while recording. |
+| `duration` | `int` | Elapsed time in seconds. Valid only while recording. |
 | `totalCapacity` | `int` | Total recording-storage capacity, **bytes** |
 | `remainingCapacity` | `int` | Remaining recording-storage capacity, **bytes** |
 
@@ -1342,14 +1558,13 @@ if (status.recording) {
 
 ##### 3.2.6.3 Get the Recording File List
 
-Method: `Future<List<RecordFileItem>> getRecordFileList()` — metadata of all recordings on the
-device, returned as one complete list.
+Call `getRecordFileList()` to retrieve all recordings on the ring as a `List<RecordFileItem>`.
 
 **`RecordFileItem` fields:**
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `fileId` | `int` | File ID, used for download (3.2.6.4) and delete (3.2.6.6) |
+| `fileId` | `int` | File ID for downloading (§3.2.6.4) or deleting (§3.2.6.6) a recording |
 | `fileSize` | `int` | File size on the device, **bytes** |
 | `duration` | `int` | Recording duration, **seconds** |
 | `timestamp` | `int` | Recording time, Unix timestamp in **seconds** |
@@ -1363,9 +1578,7 @@ for (final f in files) {
 
 ##### 3.2.6.4 Download a Recording File
 
-> Downloads one recording by file ID. Transfers are sequential — **no resume support; a failed
-> transfer must restart from the beginning**. After completion the file is converted to a
-> standard Ogg Opus (.opus) file, saved locally, and its absolute path returned.
+> Download one recording at a time by file ID. On success, use the returned absolute path to open the local Ogg Opus (`.opus`) file. Restart failed downloads from the beginning.
 
 Method: `Future<String> transferRecordFile(int fileId)` — `fileId` comes from
 `getRecordFileList()`.
@@ -1380,8 +1593,8 @@ Progress and failures: `Stream<RecordFileTransfer> get onRecordTransfer`.
 | `timestamp` | `int` | Recording time, Unix timestamp in seconds |
 | `fileId` | `int` | File ID |
 | `format` | `int` | 0x02: OPUS |
-| `fileSize` | `int` | Total file size, **device-side raw bytes** (not the local Ogg file size) |
-| `received` | `int` | Bytes received so far, same device-raw unit |
+| `fileSize` | `int` | File size on the ring in bytes. The downloaded Ogg file may have a different size. |
+| `received` | `int` | Number of bytes received from the ring |
 | `progress` | `double` | Transfer progress 0–1 |
 | `complete` | `bool` | Whether the transfer finished |
 | `completedAt` | `int` | Completion timestamp, seconds |
@@ -1393,17 +1606,17 @@ final sub = ring.onRecordTransfer.listen((e) {
   debugPrint('download ${e.fileId}: ${(e.progress * 100).toStringAsFixed(0)}%');
   if (e.errorCode != null) debugPrint('download failed: ${e.errorCode}');
 });
-final path = await ring.transferRecordFile(fileId); // returns the local .opus path
+try {
+  final path = await ring.transferRecordFile(fileId);
+  debugPrint(path);
+} finally {
+  await sub.cancel();
+}
 ```
-
-Downloaded files are saved automatically into an app-specific Recording directory (Android:
-`getExternalFilesDir(DOWNLOADS)/Recording`; iOS: `Documents/Recording`) named
-`{fileId}_{duration}_{downloadAt}.opus`.
 
 ##### 3.2.6.5 Get the Local Recording List
 
-Method: `Future<List<LocalRecordFile>> getLocalRecordFileList()` — recordings already downloaded
-to the device, newest first.
+Call `getLocalRecordFileList()` to list recordings saved on the phone, sorted by last modification time, newest first.
 
 **`LocalRecordFile` fields:**
 
@@ -1418,28 +1631,31 @@ to the device, newest first.
 
 ```dart
 final local = await ring.getLocalRecordFileList();
+for (final file in local) {
+  debugPrint(file.name);
+}
 ```
 
 ##### 3.2.6.6 Delete a Recording File
 
-Method: `Future<int> deleteRecordFile(int fileId)` — deletes one recording from the device.
-Return code 0x00 = success, anything else = failure.
+Pass a `fileId` from `getRecordFileList()` to `deleteRecordFile(fileId)` to delete one recording from the ring. A return value of `0x00` indicates success.
 
 Deletion is irreversible. Ask the user to confirm, especially for files that have not been downloaded.
 
 ```dart
 // Call only after the user confirms in the UI
 final result = await ring.deleteRecordFile(fileId); // 0x00 = success
+debugPrint(result.toString());
 ```
 
 ##### 3.2.6.7 Format the Recording Storage
 
-Method: `Future<int> formatRecordStorage()` — erases ALL device recordings. **Irreversible;
-ask the user to confirm before formatting.** Return code 0x00 = success.
+**Formatting permanently deletes all recordings on the ring.** Ask for confirmation before calling `formatRecordStorage()`. A return value of `0x00` indicates success.
 
 ```dart
 // Call only after the user confirms in the UI
 final result = await ring.formatRecordStorage();
+debugPrint(result.toString());
 ```
 
 ##### 3.2.6.8 Recording Playback and Format Conversion
@@ -1460,7 +1676,7 @@ Downloaded `.opus` files use the Ogg Opus format. Play them with a player that s
 
 ### 4.1 Error Handling
 
-All request/response methods throw `RwfitException` on failure:
+Catch `RwfitException` and read `code` and `message` when a command fails. For invalid arguments, handle `ArgumentError` or its subclass `RangeError`.
 
 ```dart
 try {
@@ -1470,20 +1686,20 @@ try {
 }
 ```
 
-Successful calls return normally; failed calls throw `RwfitException`.
+After a measurement starts, check `isSuccess` and `errorCode` in the completion event. See §3.2.2.0 and §3.2.2.1.
 
 ### 4.2 Key Constraints
 
 | Constraint | Description |
 |------------|-------------|
 | **Ready signal** | After connecting, **wait for `onFunctionMenu`** before sending commands; `connected` is earlier than ready |
-| **Real-time measurement mutex** | Only one type at a time; call `stopRealtimeMeasure(...)` before switching |
+| **Measurement exclusivity** | Before switching, wait for completion or stop the active session with `stopRealtimeMeasure(...)` for a single measurement or `controlCompositeMeasurement(0)` for a composite measurement |
 | **Alarm full replacement** | Even one change requires `getAlarm → copyWith → setAlarm` with the complete list |
-| **App-side capability gating** | Use `FunctionMenu.raw` to disable or hide controls; the plugin does not gate them |
+| **Feature availability** | Use the flags from `onFunctionMenu` to disable or hide unsupported controls |
 | **Android 12+ permissions** | Request `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` at runtime |
 | **iOS device identifier** | Associate devices by `uuid`, not MAC; call `iosSetBindedStatus(true)` before reconnecting |
 | **Stream subscription cleanup** | Cancel all stream subscriptions when the page is disposed to avoid duplicate events |
-| **Platform-exclusive methods** | Usually no-op on the inapplicable platform; returning without error does not mean the feature ran, so app logic must branch by platform |
+| **Platform-specific methods** | Check the current platform before calling a platform-specific method |
 
 ### 4.3 Reconnection and Device Persistence
 
@@ -1491,8 +1707,8 @@ Recommended flow (see `example/lib/device_store.dart`):
 
 1. When `onFunctionMenu` indicates ready, save `{name, mac, uuid}` locally and call `iosSetBindedStatus(true)`.
 2. On the next launch, load the saved device and call `reconnect(savedDevice)`.
-3. To switch devices, call `iosSetBindedStatus(false)` and clear local storage before entering the scan page.
-4. On disconnect, call only `disconnect()`; retain storage so reconnection remains available.
+3. To switch devices, call `await ring.unbind()`. On success, clear the saved device, capability table and last sync time before scanning. If the call fails, keep the existing binding.
+4. To disconnect temporarily, call `await ring.disconnect()` and keep the saved binding for reconnection.
 
 ```dart
 import 'dart:io';
@@ -1523,23 +1739,31 @@ Future<void> connectAndRead() async {
   final scanSub = ring.onScanResult.listen((device) {
     if (!firstDevice.isCompleted) firstDevice.complete(device);
   });
-  await ring.startScan();
-  final device = await firstDevice.future.timeout(const Duration(seconds: 15));
-  await ring.stopScan();
-  await scanSub.cancel();
+  final BleDevice device;
+  try {
+    await ring.startScan();
+    device = await firstDevice.future.timeout(const Duration(seconds: 15));
+  } finally {
+    await scanSub.cancel();
+    await ring.stopScan();
+  }
 
-  // Subscribe to the ready event before initiating the connection.
   final ready = Completer<FunctionMenu>();
   final readySub = ring.onFunctionMenu.listen((menu) {
     if (!ready.isCompleted) ready.complete(menu);
   });
-  await ring.connect(device);
-  final menu = await ready.future.timeout(const Duration(seconds: 15));
-  print('Device ready: ${menu.name}');
+  final FunctionMenu menu;
+  try {
+    await ring.connect(device);
+    menu = await ready.future.timeout(const Duration(seconds: 15));
+  } finally {
+    await readySub.cancel();
+  }
 
   final power = await ring.getPower();
   print('Battery: $power%');
 
+  if (menu.raw['isHr'] != true) return;
   // All-day heart rate supports only 30- or 60-minute intervals and always
   // uses the full-day time range.
   final hr = await ring.getTimedHeartRate();
@@ -1548,22 +1772,31 @@ Future<void> connectAndRead() async {
   final realtimeSub = ring.onRealtimeData.listen((d) {
     if (d.type == HealthType.hr) print('Heart rate: ${d.value}');
   });
-  final completeSub = ring.onRealtimeMeasureComplete.listen((_) {
-    print('Measurement complete');
+  final done = Completer<RealtimeMeasureResult>();
+  final completeSub = ring.onRealtimeMeasureComplete.listen((result) {
+    if (!done.isCompleted) done.complete(result);
   });
-  await ring.startRealtimeMeasure(RealtimeMetric.hr);
-
-  // Release resources when the page exits or measurement completes.
-  await ring.stopRealtimeMeasure(RealtimeMetric.hr);
-  await realtimeSub.cancel();
-  await completeSub.cancel();
-  await readySub.cancel();
+  try {
+    await ring.startRealtimeMeasure(RealtimeMetric.hr);
+    final result = await done.future;
+    if (!result.isSuccess) print('errorCode=${result.errorCode}');
+  } finally {
+    await realtimeSub.cancel();
+    await completeSub.cancel();
+  }
 }
 ```
 
 ---
 
 ## Flutter Plugin Revision History
+
+**v0.1.0_20261212** (2026.12.14)
+
+- Updated the Android and iOS SDKs to `261212`
+- Added custom vibration, count recognition, text display and composite measurements. See [3.1.6 Device Capability Table](#316-device-capability-table) for the new flags
+- Added device attributes to scan results and device information. Sleep records now distinguish nighttime sleep from naps
+- Corrected calorie values in Android live workout data and workout reports
 
 **v0.0.10_20261012** (2026.10.12)
 
@@ -1574,7 +1807,7 @@ Future<void> connectAndRead() async {
 **v0.0.9_20260922** (2026.09.22)
 
 - Fixed `getWorkoutReports()` returning error 201 when the device has no stored workout reports; an empty list is now returned, matching iOS behavior
-- Added recording: recording control, status query and real-time push, file list and download (progress events, local Ogg Opus saving after download), local recording list, delete, format, and Ogg-to-WAV conversion for iOS playback
+- Added recording controls, status updates, file management, downloads and storage formatting
 - Added sedentary reminder get/set (3.2.1.29)
 - Added hydration reminder get/set (3.2.1.30)
 - Upgraded native SDKs to the 260922 release (Android `RW_SDK_V2_20260922`, iOS `RW_SDK_V2_260922`); minimum iOS requirement raised to iOS 15
@@ -1587,7 +1820,7 @@ Future<void> connectAndRead() async {
 
 **v0.0.7_20260902** (2026.09.02)
 
-- Updated the iOS SDK to an XCFramework containing device and simulator slices, enabling iOS Simulator builds and execution
+- Added support for building and running the app in iOS Simulator
 
 **v0.0.5_20260815** (2026.08.15)
 
